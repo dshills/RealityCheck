@@ -332,3 +332,26 @@ func TestCheck_CacheDirIsOptIn(t *testing.T) {
 		t.Errorf("cached: first=%v second=%v", first.Report.Meta.Cached, second.Report.Meta.Cached)
 	}
 }
+
+func TestCheck_PhaseAndSince(t *testing.T) {
+	g := &recordingGenerator{response: llm.Response{Text: `{"drift":[],"violations":[],"coverage":{` +
+		`"spec":[{"id":"SPEC-001","status":"IMPLEMENTED","evidence":[]}],` +
+		`"plan":[{"id":"PLAN-002","status":"IMPLEMENTED","evidence":[]}]}}`}}
+	install(t, g)
+	opts := baseOptions(t)
+	opts.PlanText = "## Phase 1\n\n1. Implement Get.\n\n## Phase 2\n\n1. Implement Set.\n"
+	opts.Phase = "2"
+	res, err := Check(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Report.Input.Phase != "Phase 2" || len(res.Report.Coverage.Plan) != 1 || res.Report.Coverage.Plan[0].ID != "PLAN-002" {
+		t.Errorf("phase=%q plan=%+v", res.Report.Input.Phase, res.Report.Coverage.Plan)
+	}
+
+	opts.Phase, opts.Since = "", "HEAD" // CodeRoot is a temp dir, not a git work tree
+	var appErr *Error
+	if _, err := Check(context.Background(), opts); !errors.As(err, &appErr) || appErr.Kind != ErrorInput {
+		t.Errorf("Since outside git: err = %v, want an input error", err)
+	}
+}

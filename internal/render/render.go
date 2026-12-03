@@ -52,6 +52,9 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	fmt.Fprintf(&sb, "**Score:** %d/100  \n", report.Summary.Score)
 	fmt.Fprintf(&sb, "**Critical:** %d | **Warn:** %d | **Info:** %d\n\n",
 		report.Summary.CriticalCount, report.Summary.WarnCount, report.Summary.InfoCount)
+	if scope := scopeLine(report); scope != "" {
+		fmt.Fprintf(&sb, "**Scope:** %s\n\n", scope)
+	}
 
 	specRows := make([]coverageRow, len(report.Coverage.Spec))
 	for i, e := range report.Coverage.Spec {
@@ -146,6 +149,23 @@ func writeCoverageTable(sb *strings.Builder, title, noun string, rows []coverage
 		}
 		fmt.Fprintf(sb, "%d of %d %s IMPLEMENTED (not listed%s).\n\n", hidden, len(rows), noun, hint)
 	}
+}
+
+// scopeLine describes a scoped run, e.g. "Phase 3 — Code Analysis; drift
+// and violations in files changed since HEAD (2 others left out)".
+func scopeLine(report *schema.Report) string {
+	var parts []string
+	if report.Input.Phase != "" {
+		parts = append(parts, report.Input.Phase)
+	}
+	if report.Input.Since != "" {
+		s := "drift and violations in files changed since " + report.Input.Since
+		if n := report.Meta.FindingsOutOfScope; n > 0 {
+			s += fmt.Sprintf(" (%d others left out)", n)
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "; ")
 }
 
 // writeEvidence renders an evidence list into sb.

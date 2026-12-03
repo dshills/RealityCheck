@@ -93,6 +93,9 @@ type checkFlags struct {
 	debug             bool
 	noCache           bool
 	showAligned       bool
+	phase             string
+	since             string
+	changedOnly       bool
 	// cacheDir is where results are cached; empty disables the cache. The
 	// command sets it from --no-cache and the environment, so a checkFlags
 	// built directly (as in tests) never touches the user's cache.
@@ -128,6 +131,9 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.codeRoot, "code-root", "", "root of the code to analyze (default: path arg or cwd)")
 	cmd.Flags().StringVar(&f.format, "format", "json", "output format: json (full report), agent (compact JSON: gaps, findings, next actions), or md (env: REALITYCHECK_FORMAT)")
 	cmd.Flags().BoolVar(&f.showAligned, "show-aligned", false, "with --format md, also list IMPLEMENTED coverage rows")
+	cmd.Flags().StringVar(&f.phase, "phase", "", "check one plan phase, by number or name (\"3\", \"code analysis\"): only its steps need coverage, earlier phases are context, later phases are left out (env: REALITYCHECK_PHASE)")
+	cmd.Flags().StringVar(&f.since, "since", "", "report drift and violations only for files changed since this git ref (committed, staged, unstaged, or untracked); coverage still covers everything (env: REALITYCHECK_SINCE)")
+	cmd.Flags().BoolVar(&f.changedOnly, "changed-only", false, "like --since HEAD: report drift and violations only for uncommitted changes (env: REALITYCHECK_CHANGED_ONLY)")
 	cmd.Flags().StringVar(&f.out, "out", "", "write output to this file instead of stdout")
 	cmd.Flags().StringVar(&f.profileName, "profile", "general", "enforcement profile name (env: REALITYCHECK_PROFILE)")
 	cmd.Flags().StringVar(&f.provider, "provider", "anthropic", "LLM provider: anthropic (alias claude), openai, openrouter, google (alias gemini) (env: REALITYCHECK_LLM_PROVIDER)")
@@ -168,6 +174,9 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_IGNORE              --ignore (comma-separated globs)
 //	REALITYCHECK_INCLUDE_TESTS       --include-tests (false/0/no to disable)
 //	REALITYCHECK_NO_CACHE            --no-cache (true/1/yes to enable)
+//	REALITYCHECK_PHASE               --phase
+//	REALITYCHECK_SINCE               --since
+//	REALITYCHECK_CHANGED_ONLY        --changed-only (true/1/yes to enable)
 func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr := func(flagName string, dst *string, envKey string) {
 		if !cmd.Flags().Changed(flagName) {
@@ -182,6 +191,8 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr("profile", &f.profileName, "REALITYCHECK_PROFILE")
 	envStr("fail-on", &f.failOn, "REALITYCHECK_FAIL_ON")
 	envStr("severity-threshold", &f.severityThreshold, "REALITYCHECK_SEVERITY_THRESHOLD")
+	envStr("phase", &f.phase, "REALITYCHECK_PHASE")
+	envStr("since", &f.since, "REALITYCHECK_SINCE")
 
 	if !cmd.Flags().Changed("temperature") {
 		if v := os.Getenv("REALITYCHECK_LLM_TEMPERATURE"); v != "" {
@@ -213,6 +224,7 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envBool("all-items", &f.allItems, "REALITYCHECK_ALL_ITEMS")
 	envBool("include-tests", &f.includeTests, "REALITYCHECK_INCLUDE_TESTS")
 	envBool("no-cache", &f.noCache, "REALITYCHECK_NO_CACHE")
+	envBool("changed-only", &f.changedOnly, "REALITYCHECK_CHANGED_ONLY")
 	if !cmd.Flags().Changed("ignore") {
 		if v := os.Getenv("REALITYCHECK_IGNORE"); v != "" {
 			f.ignore = strings.Split(v, ",")
@@ -264,6 +276,12 @@ func runCheck(ctx context.Context, f checkFlags) error {
 			return &exitError{exitCodeBadInput, fmt.Sprintf("error: --fail-on value %q is not a valid verdict", f.failOn)}
 		}
 	}
+	if f.changedOnly {
+		if f.since != "" {
+			return &exitError{exitCodeBadInput, "error: --changed-only and --since cannot be combined (--changed-only means --since HEAD)"}
+		}
+		f.since = "HEAD"
+	}
 	if f.severityThreshold != "" {
 		switch schema.Severity(f.severityThreshold) {
 		case schema.SeverityInfo, schema.SeverityWarn, schema.SeverityCritical:
@@ -305,6 +323,16 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		return &exitError{exitCodeBadInput, fmt.Sprintf("error: parse plan: %v", err)}
 	}
 	logVerbose(fmt.Sprintf("parsed %d plan items (%d steps)", len(planItems), len(mdparse.RequiredItems(planItems))))
+	var scope llm.Scope
+	if f.phase != "" {
+		var ph plan.Phase
+		planItems, ph, err = plan.ScopeToPhase(planItems, f.phase)
+		if err != nil {
+			return &exitError{exitCodeBadInput, fmt.Sprintf("error: %v", err)}
+		}
+		scope.Phase = ph.String()
+		logVerbose(fmt.Sprintf("checking %s: %d steps", scope.Phase, len(mdparse.RequiredItems(planItems))))
+	}
 
 	// Step 4: Build code index.
 	logVerbose("building code index")
@@ -317,6 +345,15 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	}
 	logVerbose(fmt.Sprintf("indexed %d files, %d symbols, %d tests, %d manifests, %d config files",
 		len(idx.Files), len(idx.Symbols), len(idx.Tests), len(idx.DependencyManifests), len(idx.ConfigFiles)))
+	if f.since != "" {
+		changed, err := codeindex.ChangedFiles(f.codeRoot, f.since)
+		if err != nil {
+			return &exitError{exitCodeBadInput, fmt.Sprintf("error: --since: %v", err)}
+		}
+		scope.Since = f.since
+		scope.ChangedFiles = idx.InInventory(changed)
+		logVerbose(fmt.Sprintf("%d inventory files changed since %s", len(scope.ChangedFiles), f.since))
+	}
 
 	// Step 5: Load profile.
 	logVerbose("loading profile")
@@ -334,6 +371,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		Model:            f.model,
 		Debug:            f.debug,
 		StructuredOutput: f.structuredOutput,
+		Scope:            scope,
 		Warnf: func(format string, args ...any) {
 			if f.verbose || f.debug {
 				fmt.Fprintf(os.Stderr, "warning: "+format+"\n", args...)
@@ -419,6 +457,8 @@ func runCheck(ctx context.Context, f checkFlags) error {
 			CodeRoot: f.codeRoot,
 			Profile:  f.profileName,
 			Strict:   f.strict,
+			Phase:    scope.Phase,
+			Since:    scope.Since,
 		},
 		Summary: schema.Summary{
 			Verdict:       verd,

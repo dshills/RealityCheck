@@ -177,7 +177,7 @@ func TestAgent_NilReportAndZeroCountWarning(t *testing.T) {
 	if got := SummaryLine(nil); got != "realitycheck: no report" {
 		t.Errorf("SummaryLine(nil) = %q", got)
 	}
-	w := agentWarnings(schema.Meta{CoverageComplete: false})
+	w := agentWarnings(schema.Meta{CoverageComplete: false}, "")
 	if len(w) != 1 || strings.Contains(w[0], "0 items") {
 		t.Errorf("warnings = %q", w)
 	}
@@ -196,5 +196,28 @@ func TestBuildAgentReport_EdgeEntries(t *testing.T) {
 	}
 	if len(a.NextActions) != 2 || a.NextActions[1] != (AgentAction{Action: ActionImplement, Ref: "SPEC-002"}) {
 		t.Errorf("a violation without spec_id must not suppress other actions: %+v", a.NextActions)
+	}
+}
+
+func TestScopeInAgentAndMarkdown(t *testing.T) {
+	r := &schema.Report{
+		Input: schema.Input{Phase: "Phase 3 — Code Analysis", Since: "HEAD"},
+		Meta:  schema.Meta{CoverageComplete: true, FindingsOutOfScope: 2},
+	}
+	a := BuildAgentReport(r)
+	if a.Scope == nil || a.Scope.Phase != "Phase 3 — Code Analysis" || a.Scope.Since != "HEAD" {
+		t.Errorf("scope = %+v", a.Scope)
+	}
+	if len(a.Warnings) != 1 || !strings.Contains(a.Warnings[0], "2 drift/violation findings outside the files changed since HEAD") {
+		t.Errorf("warnings = %q", a.Warnings)
+	}
+	md := RenderMarkdown(r)
+	if !strings.Contains(md, "**Scope:** Phase 3 — Code Analysis; drift and violations in files changed since HEAD (2 others left out)") {
+		t.Errorf("markdown:\n%s", md)
+	}
+
+	plain := &schema.Report{Meta: schema.Meta{CoverageComplete: true}}
+	if BuildAgentReport(plain).Scope != nil || strings.Contains(RenderMarkdown(plain), "Scope") {
+		t.Error("an unscoped report should not mention scope")
 	}
 }

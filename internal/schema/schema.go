@@ -58,6 +58,12 @@ type Input struct {
 	CodeRoot string `json:"code_root"`
 	Profile  string `json:"profile"`
 	Strict   bool   `json:"strict"`
+	// Phase is the one plan phase checked (--phase), e.g. "Phase 3 — Code
+	// Analysis"; empty for the whole plan.
+	Phase string `json:"phase,omitempty"`
+	// Since is the git ref drift and violations were limited to changes
+	// since (--since, or HEAD for --changed-only); empty for all code.
+	Since string `json:"since,omitempty"`
 }
 
 // Summary holds the computed verdict and issue counts.
@@ -159,6 +165,9 @@ type Meta struct {
 	InventorySymbolsOmitted int  `json:"inventory_symbols_omitted,omitempty"`
 	InventoryTestsOmitted   int  `json:"inventory_tests_omitted,omitempty"`
 	InventoryFilesOmitted   int  `json:"inventory_files_omitted,omitempty"`
+	// FindingsOutOfScope counts drift findings and violations dropped
+	// because they cite no file changed since Input.Since.
+	FindingsOutOfScope int `json:"findings_out_of_scope,omitempty"`
 	// Cached is true when the result came from the local result cache: the
 	// prompts, options, code index, and tool build matched an earlier
 	// complete run, so no LLM call was made.

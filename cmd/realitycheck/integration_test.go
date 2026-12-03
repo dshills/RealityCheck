@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -596,5 +598,167 @@ func TestIntegration_MarkdownHidesAlignedUnlessAsked(t *testing.T) {
 		if !show && !strings.Contains(md, "3 of 3 spec items IMPLEMENTED") {
 			t.Errorf("hidden rows should be counted:\n%s", md)
 		}
+	}
+}
+
+// promptRecorder answers with fixed responses and records each user prompt.
+type promptRecorder struct {
+	responses []string
+	prompts   []string
+}
+
+func (p *promptRecorder) Complete(_ context.Context, _, user string, _ int, _ float64) (string, error) {
+	if len(p.prompts) >= len(p.responses) {
+		return "", fmt.Errorf("promptRecorder: no more responses")
+	}
+	p.prompts = append(p.prompts, user)
+	return p.responses[len(p.prompts)-1], nil
+}
+
+func injectRecorder(t *testing.T, responses ...string) *promptRecorder {
+	t.Helper()
+	p := &promptRecorder{responses: responses}
+	orig := llm.NewProvider
+	llm.NewProvider = func(string, string) (llm.Provider, error) { return p, nil }
+	t.Cleanup(func() { llm.NewProvider = orig })
+	return p
+}
+
+const phasedPlan = `# Plan
+
+## Phase 1 — Reads
+
+1. Implement Get for lookups.
+
+## Phase 2 — Writes
+
+1. Implement Set to store data.
+2. Implement Delete to remove data.
+
+## Phase 3 — Caching
+
+1. Add an LRU cache in front of the store.
+`
+
+func TestIntegration_Phase(t *testing.T) {
+	planFile := filepath.Join(t.TempDir(), "PLAN.md")
+	if err := os.WriteFile(planFile, []byte(phasedPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp := `{"drift":[],"violations":[],"coverage":{"spec":[` +
+		`{"id":"SPEC-001","status":"IMPLEMENTED","evidence":[]},{"id":"SPEC-002","status":"IMPLEMENTED","evidence":[]},` +
+		`{"id":"SPEC-003","status":"IMPLEMENTED","evidence":[]}],` +
+		`"plan":[{"id":"PLAN-002","status":"IMPLEMENTED","evidence":[]},{"id":"PLAN-003","status":"IMPLEMENTED","evidence":[]}]}}`
+	rec := injectRecorder(t, resp)
+	f := baseFlags(t, "aligned")
+	f.planFile, f.phase = planFile, "writes"
+	if err := runCheck(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	var report schema.Report
+	if err := json.Unmarshal(readOutput(t, f.out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Input.Phase != "Phase 2 — Writes" || !report.Meta.CoverageComplete {
+		t.Errorf("input.phase = %q, coverage complete = %v", report.Input.Phase, report.Meta.CoverageComplete)
+	}
+	var planIDs []string
+	for _, e := range report.Coverage.Plan {
+		planIDs = append(planIDs, e.ID)
+	}
+	if strings.Join(planIDs, ",") != "PLAN-002,PLAN-003" {
+		t.Errorf("plan coverage = %v; only phase 2's steps, with their full-run IDs", planIDs)
+	}
+	prompt := rec.prompts[0]
+	if !strings.Contains(prompt, "SCOPE: this run checks one plan phase, Phase 2 — Writes.") ||
+		!strings.Contains(prompt, "· [5-5]: Implement Get for lookups.") || strings.Contains(prompt, "LRU cache") {
+		t.Errorf("prompt should show phase 1 as context and leave phase 3 out:\n%s", prompt)
+	}
+
+	f.out, f.phase = tempOut(t), "9"
+	if code := exitCode(runCheck(context.Background(), f)); code != exitCodeBadInput {
+		t.Errorf("unknown phase: exit %d, want %d", code, exitCodeBadInput)
+	}
+}
+
+func TestIntegration_SinceInputErrors(t *testing.T) {
+	injectMock(t, []string{alignedMockResponse})
+	f := baseFlags(t, "aligned")
+	f.since, f.changedOnly = "main", true
+	if code := exitCode(runCheck(context.Background(), f)); code != exitCodeBadInput {
+		t.Errorf("--since with --changed-only: exit %d, want %d", code, exitCodeBadInput)
+	}
+
+	// Outside a git work tree.
+	dir := t.TempDir()
+	for _, name := range []string{"SPEC.md", "PLAN.md", "store.go"} {
+		b, err := os.ReadFile(filepath.Join("../../testdata/aligned", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f = baseFlags(t, "aligned")
+	f.codeRoot, f.changedOnly = dir, true
+	err := runCheck(context.Background(), f)
+	if code := exitCode(err); code != exitCodeBadInput || !strings.Contains(err.Error(), "not inside a git work tree") {
+		t.Errorf("non-git root: exit %d, %v", code, err)
+	}
+}
+
+func TestIntegration_ChangedOnly(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	files := map[string]string{
+		"store.go": "package store\n\nfunc Get() {}\n",
+		"other.go": "package store\n\nfunc Other() {}\n",
+	}
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	if err := os.WriteFile(filepath.Join(dir, "store.go"), []byte("package store\n\nfunc Get() {}\n\nfunc Set() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := `{"drift":[` +
+		`{"id":"DRIFT-001","severity":"WARN","description":"new Set","evidence":[{"path":"store.go","symbol":"Set"}]},` +
+		`{"id":"DRIFT-002","severity":"WARN","description":"old Other","evidence":[{"path":"other.go","symbol":"Other"}]}],` +
+		`"violations":[],"coverage":{"spec":[` +
+		`{"id":"SPEC-001","status":"IMPLEMENTED","evidence":[]},{"id":"SPEC-002","status":"IMPLEMENTED","evidence":[]},` +
+		`{"id":"SPEC-003","status":"IMPLEMENTED","evidence":[]}],` +
+		`"plan":[{"id":"PLAN-001","status":"IMPLEMENTED","evidence":[]},{"id":"PLAN-002","status":"IMPLEMENTED","evidence":[]},` +
+		`{"id":"PLAN-003","status":"IMPLEMENTED","evidence":[]}]}}`
+	rec := injectRecorder(t, resp)
+	f := baseFlags(t, "aligned")
+	f.codeRoot, f.changedOnly = dir, true
+	if err := runCheck(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	var report schema.Report
+	if err := json.Unmarshal(readOutput(t, f.out), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Input.Since != "HEAD" || len(report.Drift) != 1 || report.Drift[0].ID != "DRIFT-001" || report.Meta.FindingsOutOfScope != 1 {
+		t.Errorf("since=%q drift=%+v out-of-scope=%d", report.Input.Since, report.Drift, report.Meta.FindingsOutOfScope)
+	}
+	if !strings.Contains(rec.prompts[0], "CHANGED FILES (changed since HEAD)") || !strings.Contains(rec.prompts[0], "  store.go\n") ||
+		strings.Contains(rec.prompts[0], "  other.go\n  ") {
+		t.Errorf("prompt should list only store.go as changed:\n%s", rec.prompts[0])
 	}
 }

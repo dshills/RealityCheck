@@ -83,6 +83,9 @@ realitycheck check [path] [flags]
 --include-tests=false      Leave test files and test functions out of the code inventory
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
+--phase <n|name>           Check one plan phase; see "Scoped checks"
+--since <git-ref>          Report drift and violations only for files changed since the ref
+--changed-only             Same as --since HEAD: only uncommitted changes
 --verbose                  Print execution trace to stderr
 --debug                    Dump assembled prompt to stderr
 ```
@@ -104,6 +107,37 @@ realitycheck check --spec SPEC.md --plan PLAN.md --code-root . --provider openai
 realitycheck check --spec SPEC.md --plan PLAN.md --code-root . --provider openrouter --model openai/gpt-6.1-sol
 realitycheck check --spec SPEC.md --plan PLAN.md --code-root . --provider google --format md
 ```
+
+### Scoped checks
+
+An agent works one plan phase at a time, a few files at a time. Two options
+narrow a check to that work:
+
+```bash
+# Only phase 3's steps need coverage; later phases are not reported as missing
+realitycheck check --spec specs/SPEC.md --plan specs/PLAN.md --phase 3 --format agent
+
+# Drift and violations only in what you have not committed yet
+realitycheck check --spec specs/SPEC.md --plan specs/PLAN.md --changed-only --format agent
+```
+
+- `--phase <n|name>` selects a plan section headed "Phase N" (`## Phase 3`,
+  `Phase 3 — Code Analysis`) by number or by name (`--phase "code analysis"`,
+  or any unique part of the title). Its steps keep the IDs a full run gives
+  them. Earlier phases are sent as context: they authorize the code they
+  produced, so it is not reported as drift, but need no coverage. Later
+  phases are left out. Spec coverage is not scoped, because spec items do not
+  belong to phases.
+- `--since <git-ref>` lists the files changed since the ref (committed,
+  staged, unstaged, or untracked) and tells the model to report drift and
+  violations only for them. Findings that cite none of them are then dropped,
+  whatever the model said, and counted in `meta.findings_out_of_scope`.
+  Coverage still covers the whole code base. `--changed-only` is
+  `--since HEAD`.
+
+The report records the scope in `input.phase` and `input.since`, the agent
+format in `scope`, and Markdown in a Scope line. Each option also reads
+`REALITYCHECK_PHASE`, `REALITYCHECK_SINCE`, or `REALITYCHECK_CHANGED_ONLY`.
 
 ### Result cache
 

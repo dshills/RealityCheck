@@ -22,6 +22,12 @@ type Item struct {
 	// Section is the nearest preceding heading: an ATX heading, an isolated
 	// numbered heading such as "6. Flags", or a short title-case line.
 	Section string
+	// Headings lists, in order, the headings between the previous item and
+	// this one; Section is the last of them, or carries over when there are
+	// none. It shows a heading that a sub-heading followed at once
+	// ("## Phase 2", "### Details", then this item), which Section alone
+	// hides.
+	Headings []string
 	// Normative is true for requirements and plan steps that must be
 	// accounted for in coverage. Informational items (prose, intros, code
 	// examples) are context only.
@@ -225,6 +231,11 @@ const (
 func segment(lines []string, prefix string, isNum IsNumberedItemFn, strip func(string) string, allItems bool) []Item {
 	var items []Item
 	section := ""
+	var headings []string // headings since the last item
+	setSection := func(text string) {
+		section = text
+		headings = append(headings, text)
+	}
 	// lastKind is the kind of the most recent item, so an indented paragraph
 	// after a list item reads as its continuation rather than as code.
 	lastKind := kindParagraph
@@ -255,7 +266,7 @@ func segment(lines []string, prefix string, isNum IsNumberedItemFn, strip func(s
 		// A lone short title-case line is a heading in documents exported
 		// without Markdown heading syntax ("Purpose", "Phase 1 — Foundation").
 		if p.kind == kindParagraph && len(p.buf) == 1 && !p.bullets && looksLikeHeading(text) {
-			section = text
+			setSection(text)
 			lastKind = kindParagraph
 			return
 		}
@@ -265,8 +276,10 @@ func segment(lines []string, prefix string, isNum IsNumberedItemFn, strip func(s
 			LineEnd:   p.lineEnd,
 			Text:      text,
 			Section:   section,
+			Headings:  headings,
 			Normative: isNormative(text, strings.Join(p.buf, "\n"), p.kind, p.bullets, section),
 		})
+		headings = nil
 	}
 
 	var cur *pending
@@ -326,7 +339,7 @@ func segment(lines []string, prefix string, isNum IsNumberedItemFn, strip func(s
 				flush(cur)
 				cur = nil
 			}
-			section = headingText(line)
+			setSection(headingText(line))
 			lastKind = kindParagraph
 			i++
 			continue
@@ -353,7 +366,7 @@ func segment(lines []string, prefix string, isNum IsNumberedItemFn, strip func(s
 			// An isolated numbered line that reads like a title ("6. Flags")
 			// is a section heading in exported documents, not a list item.
 			if isNumberedHeading(lines, i, isNum, strip) {
-				section = strip(line)
+				setSection(strip(line))
 				lastKind = kindParagraph
 				i++
 				continue

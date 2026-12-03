@@ -100,6 +100,14 @@ type CheckOptions struct {
 	// CLI uses DefaultCacheDir unless --no-cache is given, and runs uncached
 	// with a warning instead.
 	CacheDir string
+	// Phase checks one plan phase, by number or name, like the CLI's
+	// --phase: only its steps need coverage, earlier phases are context,
+	// and later phases are left out. Empty checks the whole plan.
+	Phase string
+	// Since limits drift and violations to files changed since this git
+	// ref, like the CLI's --since ("HEAD" for uncommitted changes, like
+	// --changed-only). Coverage still covers everything. Empty: all code.
+	Since string
 }
 
 // DefaultCacheDir is the CLI's cache directory: $XDG_CACHE_HOME/realitycheck,
@@ -164,12 +172,28 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 	if err != nil {
 		return nil, appError(ErrorInput, fmt.Errorf("parse plan: %w", err))
 	}
+	var scope llm.Scope
+	if opts.Phase != "" {
+		var ph plan.Phase
+		if planItems, ph, err = plan.ScopeToPhase(planItems, opts.Phase); err != nil {
+			return nil, appError(ErrorInput, err)
+		}
+		scope.Phase = ph.String()
+	}
 	index, err := codeindex.BuildWithOptions(codeRoot, codeindex.Options{
 		Ignore:       opts.IgnorePatterns,
 		ExcludeTests: opts.ExcludeTests,
 	})
 	if err != nil {
 		return nil, appError(ErrorInput, fmt.Errorf("build code index: %w", err))
+	}
+	if opts.Since != "" {
+		changed, err := codeindex.ChangedFiles(codeRoot, opts.Since)
+		if err != nil {
+			return nil, appError(ErrorInput, fmt.Errorf("since: %w", err))
+		}
+		scope.Since = opts.Since
+		scope.ChangedFiles = index.InInventory(changed)
 	}
 	prof, err := profile.Load(opts.ProfileName)
 	if err != nil {
@@ -184,6 +208,7 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		Model:            opts.Model,
 		Debug:            opts.Debug,
 		StructuredOutput: !opts.DisableStructuredOutput,
+		Scope:            scope,
 	}
 	if opts.CacheDir != "" {
 		store, err := cache.Open(opts.CacheDir)
@@ -214,6 +239,8 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		ProfileName:       opts.ProfileName,
 		Strict:            opts.Strict,
 		SeverityThreshold: opts.SeverityThreshold,
+		Phase:             scope.Phase,
+		Since:             scope.Since,
 	})
 	return &CheckResult{Report: report}, nil
 }
@@ -225,6 +252,8 @@ type BuildReportOptions struct {
 	ProfileName       string
 	Strict            bool
 	SeverityThreshold string
+	Phase             string // the phase checked, as a report names it; empty for the whole plan
+	Since             string // the git ref findings were limited to changes since
 }
 
 func BuildReport(partial *PartialReport, opts BuildReportOptions) *Report {
@@ -250,6 +279,8 @@ func BuildReport(partial *PartialReport, opts BuildReportOptions) *Report {
 			CodeRoot: opts.CodeRoot,
 			Profile:  opts.ProfileName,
 			Strict:   opts.Strict,
+			Phase:    opts.Phase,
+			Since:    opts.Since,
 		},
 		Summary: Summary{
 			Verdict:       verd,

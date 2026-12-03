@@ -41,7 +41,7 @@ Types to define:
 
 PartialReport is the return type of internal/llm.Analyze. It contains only the fields the LLM populates. The CLI merges it with locally computed fields (score, verdict, counts, input metadata) to produce the final Report.
 
-Meta holds model, temperature, coverage_complete, unevaluated_count, response_truncated, inventory_signatures_omitted, inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted, and cached (SPEC §10). Every field except model, temperature, and coverage_complete is omitted from JSON when false or 0.
+Meta holds model, temperature, coverage_complete, unevaluated_count, response_truncated, inventory_signatures_omitted, inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted, findings_out_of_scope, and cached (SPEC §10). Input also holds phase and since, omitted when empty (Step 26). Every field except model, temperature, and coverage_complete is omitted from JSON when false or 0.
 
 Constants/enums:
 - Verdict: ALIGNED, PARTIALLY_ALIGNED, DRIFT_DETECTED, VIOLATION
@@ -409,6 +409,9 @@ Flag bindings (all from SPEC §6):
   --ignore []string           (repeatable, comma-separated; Step 18)
   --include-tests bool        (default: true; Step 18)
   --no-cache bool             (Step 23)
+  --phase string              (Step 26)
+  --since string              (git ref; Step 26)
+  --changed-only bool         (--since HEAD; Step 26)
   --offline bool              (skip the API key pre-flight check; for an injected provider or cached data)
   --verbose bool              (print execution trace to stderr)
   --debug bool                (dump prompt to stderr; no redaction needed since code content is never in the prompt — only file paths, symbol names, Go declaration signatures, test names, config file names, and manifest text are included)
@@ -416,10 +419,10 @@ Flag bindings (all from SPEC §6):
 Environment defaults: before validation, each flag listed in SPEC §6 that the user did not set on the command line takes its value from its REALITYCHECK_* environment variable when that is set. Boolean variables accept true/1/yes and false/0/no; other values are ignored, as are temperature and max-tokens values that do not parse as numbers. Other values go through the same validation as the flag. --ignore splits its variable on commas.
 
 Orchestration sequence:
-  1. Validate required flags (--spec, --plan must be provided and files must exist), --format, --provider, --fail-on, and --severity-threshold; exit 3 on input error. Unless --offline is set, exit 4 if the selected provider's API key is not set.
+  1. Validate required flags (--spec, --plan must be provided and files must exist), --format, --provider, --fail-on, and --severity-threshold, and reject --since with --changed-only; exit 3 on input error. Unless --offline is set, exit 4 if the selected provider's API key is not set.
   2. Parse SPEC.md via internal/spec (ParseAllItems with --all-items)
-  3. Parse PLAN.md via internal/plan (ParseAllItems with --all-items)
-  4. Build code index via internal/codeindex.BuildWithOptions using code-root, --ignore, and --include-tests
+  3. Parse PLAN.md via internal/plan (ParseAllItems with --all-items); with --phase, scope it via plan.ScopeToPhase, exiting 3 on error (Step 26)
+  4. Build code index via internal/codeindex.BuildWithOptions using code-root, --ignore, and --include-tests; with --since or --changed-only, list the changed inventory files via codeindex.ChangedFiles and Index.InInventory, exiting 3 on error (Step 26)
   5. Load profile via internal/profile; exit 3 if profile name is unknown
   6. If --verbose, print step names and timing to stderr
   7. If --debug, print the full assembled prompt to stderr (no redaction required)
@@ -650,10 +653,23 @@ Expose the pipeline to Go callers (SPEC §24).
 - Check(ctx, CheckOptions) (*CheckResult, error) runs the Step 12 sequence without process exit or stdout; DefaultCheckOptions returns the CLI defaults
 - Errors are *Error with Kind input, provider, model_output, or internal
 - Caching only when CheckOptions.CacheDir is set; an unusable directory fails with an internal error
+- CheckOptions.Phase and CheckOptions.Since scope the check like --phase and --since (Step 26)
 - Helpers: BuildReport, RenderReport (json, agent, md with every row), SummaryLine, FilterReportBySeverity, FilterDrift, FilterViolations, VerdictMeetsThreshold, IsValidVerdict, IsSupportedProvider, APIKeyEnvVar, DefaultModelForProvider, KnownProviders, ProfileNames, DefaultCacheDir
 - Re-export the schema types as aliases
 
 Done when: unit tests run Check end-to-end with an injected provider for file and in-memory inputs, show each error kind, and show caching happens only with CacheDir set.
+
+Step 26: Scoped checks (--phase, --since, --changed-only)
+
+Narrow a check to the phase and files an agent is working on (SPEC §27).
+- internal/mdparse: Item.Headings lists the headings passed since the previous item, so a phase heading followed at once by a sub-heading is not lost (Section keeps only the last)
+- internal/plan: Phase{Number, Name, Heading}; Phases(items) reads phase headings from Item.Headings (from Section changes for items built without them); ScopeToPhase(items, selector) returns the selected phase's items unchanged, earlier items (earlier phases and anything before the first phase heading) with ID cleared and Normative false, and drops later items. An item belongs to the last phase heading before it; a phase heading whose number does not increase is not a boundary. Select by number or name (exact title or heading, else a unique part of the title, case-insensitive); errors name the phases
+- internal/codeindex: ChangedFiles(root, ref) via git: diff --name-only --relative --diff-filter=d against the ref plus untracked, not-ignored files, relative to root; reject a ref starting with "-" and an unknown ref; Index.InInventory keeps the paths the inventory lists
+- internal/llm: Options.Scope{Phase, Since, ChangedFiles}; the user prompt states the phase and lists the changed files with the instruction to report drift and violations only for them; finalizeReport drops drift findings and violations citing no changed file and sets Meta.FindingsOutOfScope, before the result is cached
+- schema: Input.Phase, Input.Since; render: agent scope and an out-of-scope warning, md Scope line
+- CLI flags with REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY; library CheckOptions.Phase and Since
+
+Done when: unit tests cover phase detection (including sub-headings, a preamble, and a quoted non-increasing phase heading), selection by number and name, ambiguous and missing phases, changed files in a temporary repository (committed, staged, unstaged, untracked, ignored, deleted, subdirectory root, bad refs, outside git), the prompt text, and dropping out-of-scope findings; integration tests run --phase and --changed-only end-to-end with a mock provider and show their input errors exit 3.
 
 ⸻
 

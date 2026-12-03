@@ -26,12 +26,20 @@ type AgentReport struct {
 	Tool               string           `json:"tool"`
 	Version            string           `json:"version"`
 	Summary            AgentSummary     `json:"summary"`
+	Scope              *AgentScope      `json:"scope,omitempty"`
 	Warnings           []string         `json:"warnings,omitempty"`
 	Gaps               []AgentGap       `json:"gaps"`
 	Drift              []AgentDrift     `json:"drift"`
 	Violations         []AgentViolation `json:"violations"`
 	NextActions        []AgentAction    `json:"next_actions"`
 	NextActionsOmitted int              `json:"next_actions_omitted,omitempty"`
+}
+
+// AgentScope says what a scoped run checked: one plan phase (--phase),
+// and/or only files changed since a git ref (--since, --changed-only).
+type AgentScope struct {
+	Phase string `json:"phase,omitempty"`
+	Since string `json:"since,omitempty"`
 }
 
 // AgentSummary is the verdict plus counts by severity and coverage status.
@@ -129,10 +137,13 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 			Info:     report.Summary.InfoCount,
 			Cached:   report.Meta.Cached,
 		},
-		Warnings:   agentWarnings(report.Meta),
+		Warnings:   agentWarnings(report.Meta, report.Input.Since),
 		Gaps:       []AgentGap{},
 		Drift:      []AgentDrift{},
 		Violations: []AgentViolation{},
+	}
+	if report.Input.Phase != "" || report.Input.Since != "" {
+		a.Scope = &AgentScope{Phase: report.Input.Phase, Since: report.Input.Since}
 	}
 
 	// A spec item a violation contradicts is fixed by fixing the violation,
@@ -259,8 +270,11 @@ func SummaryLine(report *schema.Report) string {
 
 // agentWarnings states, in words, the meta conditions that change how far
 // the report can be trusted.
-func agentWarnings(m schema.Meta) []string {
+func agentWarnings(m schema.Meta, since string) []string {
 	var w []string
+	if m.FindingsOutOfScope > 0 {
+		w = append(w, fmt.Sprintf("scope: %d drift/violation findings outside the files changed since %s were left out", m.FindingsOutOfScope, since))
+	}
 	switch {
 	case !m.CoverageComplete && m.UnevaluatedCount > 0:
 		w = append(w, fmt.Sprintf("provisional: %d items were not evaluated by the model (notes %q); rerun before acting on them", m.UnevaluatedCount, coverage.NotEvaluatedNote))

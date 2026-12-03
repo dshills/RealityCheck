@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -100,10 +101,25 @@ type Options struct {
 	// Warnf, if set, receives non-fatal diagnostics such as a failed
 	// coverage completion call. It may be nil.
 	Warnf func(format string, args ...any)
+	// Scope narrows what the run checks; the zero value checks everything.
+	Scope Scope
 	// Cache, if set, stores complete results and returns them, marked
 	// Meta.Cached, for runs whose prompts, options, code index, and tool
 	// build are unchanged. It may be nil.
 	Cache *cache.Store
+}
+
+// Scope narrows a run to what an agent is working on.
+type Scope struct {
+	// Phase names the one plan phase whose steps need coverage, e.g.
+	// "Phase 3 — Code Analysis". The caller has already turned earlier
+	// phases into context and dropped later ones (plan.ScopeToPhase); this
+	// tells the model why. Empty: the whole plan.
+	Phase string
+	// Since, when set, limits drift and violations to ChangedFiles, the
+	// inventory files changed since this git ref. Coverage is unaffected.
+	Since        string
+	ChangedFiles []string
 }
 
 // request builds a Request for this run.
@@ -163,7 +179,7 @@ func Analyze(
 ) (*schema.PartialReport, error) {
 	sysPrompt := buildSystemPrompt(prof, opts.Strict)
 	inventory := index.Render()
-	userPrompt := buildUserPrompt(specItems, planItems, inventory.Text)
+	userPrompt := buildUserPrompt(specItems, planItems, inventory.Text, opts.Scope)
 
 	if opts.Debug {
 		// Debug prints prompts to stderr. No redaction is needed because code
@@ -313,6 +329,28 @@ func completeCoverage(
 	}
 }
 
+// dropOutOfScope removes drift findings and violations that cite no
+// changed file, since a --since run reports only on changed code; the model
+// is told so, and this enforces it. It returns how many were removed.
+func dropOutOfScope(report *schema.PartialReport, changed []string) int {
+	inScope := make(map[string]bool, len(changed))
+	for _, f := range changed {
+		inScope[f] = true
+	}
+	cites := func(evidence []schema.Evidence) bool {
+		for _, ev := range evidence {
+			if inScope[ev.Path] {
+				return true
+			}
+		}
+		return false
+	}
+	before := len(report.Drift) + len(report.Violations)
+	report.Drift = slices.DeleteFunc(report.Drift, func(d schema.DriftFinding) bool { return !cites(d.Evidence) })
+	report.Violations = slices.DeleteFunc(report.Violations, func(v schema.Violation) bool { return !cites(v.Evidence) })
+	return before - len(report.Drift) - len(report.Violations)
+}
+
 // finalizeReport fills in everything the tool knows better than the model:
 // it reconciles coverage with the parsed items, fills placeholders for
 // anything still missing, derives every spec/plan reference from item IDs,
@@ -322,6 +360,9 @@ func finalizeReport(report *schema.PartialReport, specItems []spec.Item, planIte
 	inventory codeindex.Rendered, opts Options) {
 	report.Meta.Model = opts.Model
 	report.Meta.Temperature = opts.Temperature
+	if opts.Scope.Since != "" {
+		report.Meta.FindingsOutOfScope = dropOutOfScope(report, opts.Scope.ChangedFiles)
+	}
 	report.Meta.InventorySignaturesOmitted = inventory.SignaturesOmitted
 	report.Meta.InventoryTruncated = inventory.Truncated()
 	report.Meta.InventorySymbolsOmitted = inventory.SymbolsOmitted
@@ -936,10 +977,11 @@ var outputSchema = `Output schema (JSON only). Emit the keys in this order: drif
 
 // buildUserPrompt assembles the LLM user prompt around the rendered code
 // inventory.
-func buildUserPrompt(specItems []spec.Item, planItems []plan.Item, inventory string) string {
+func buildUserPrompt(specItems []spec.Item, planItems []plan.Item, inventory string, scope Scope) string {
 	var sb strings.Builder
 
 	sb.WriteString(documentLegend)
+	writeScope(&sb, scope)
 	sb.WriteString("\nSPEC.md:\n")
 	writeDocument(&sb, specItems)
 
@@ -952,6 +994,25 @@ func buildUserPrompt(specItems []spec.Item, planItems []plan.Item, inventory str
 	sb.WriteString("\nProduce the JSON report now.")
 
 	return sb.String()
+}
+
+// writeScope tells the model what a scoped run checks.
+func writeScope(sb *strings.Builder, scope Scope) {
+	if scope.Phase != "" {
+		fmt.Fprintf(sb, "\nSCOPE: this run checks one plan phase, %s. Only its steps carry IDs and need coverage. "+
+			"Steps of earlier phases appear as context: they authorize code that already exists. "+
+			"Later phases are not part of this check.\n", scope.Phase)
+	}
+	if scope.Since != "" {
+		fmt.Fprintf(sb, "\nCHANGED FILES (changed since %s): report drift and violations only for code in these files. "+
+			"The rest of the inventory is context; coverage still considers all of it.\n", scope.Since)
+		if len(scope.ChangedFiles) == 0 {
+			sb.WriteString("  (none: report no drift or violations)\n")
+		}
+		for _, f := range scope.ChangedFiles {
+			fmt.Fprintf(sb, "  %s\n", f)
+		}
+	}
 }
 
 // documentLegend explains the document format to the model.

@@ -210,6 +210,15 @@ people. The stderr summary line is always printed.
 
 ### 12. Scope the check to what the agent is working on
 **Speed · Tokens · Accuracy**
+**Status: done.** `--phase` checks one phase: its steps need coverage,
+earlier phases are sent as context (they authorize existing code, so it is
+not flagged as drift), later phases are left out. Spec coverage is not
+scoped, since spec items do not map to phases, so a mid-project run still
+shows later requirements as not done. `--since <ref>` and `--changed-only`
+(`--since HEAD`) list changed files in the prompt and deterministically drop
+drift/violations that cite none (`meta.findings_out_of_scope`). Self-check of
+this repo on gpt-6.1-sol: full run 186 plan steps, 477 s, agent report 25 KB;
+`--phase 10` 72 steps, 268 s, 11 KB, and no drift from earlier phases' code.
 - `--phase <n|name>`: restrict plan coverage to one `## Phase` section; later
   phases are not sent and not marked NOT_IMPLEMENTED. The documented workflow is
   phase-by-phase, so every mid-project run today lands on PARTIALLY_ALIGNED and

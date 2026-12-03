@@ -112,11 +112,14 @@ Flag	Description
 --ignore <glob>	Leave matching paths out of the code inventory; repeatable or comma-separated (§19)
 --include-tests	Include test files and test functions in the code inventory (default true)
 --no-cache	Do not read or write the result cache (§23)
+--phase <n|name>	Check one plan phase (§27)
+--since <git-ref>	Report drift and violations only for files changed since the ref (§27)
+--changed-only	Same as --since HEAD: only uncommitted changes (§27)
 --offline	Skip the API key pre-flight check (for an injected provider or cached data)
 --verbose	Execution tracing
 --debug	Dump redacted prompt
 
-Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, or --severity-threshold value exits 3. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, and --no-cache also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number. Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
+Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, or --since value exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, and --changed-only also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number. Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
 
 ⸻
 
@@ -190,7 +193,9 @@ Every evidence citation is checked against the code inventory. A path that is no
     "plan_file": "PLAN.md",
     "code_root": ".",
     "profile": "general",
-    "strict": true
+    "strict": true,
+    "phase": "Phase 3 — Code Analysis",
+    "since": "HEAD"
   },
   "summary": {
     "verdict": "DRIFT_DETECTED",
@@ -212,6 +217,8 @@ Every evidence citation is checked against the code inventory. A path that is no
   }
 }
 
+input.phase and input.since record a scoped check (§27): the phase checked, as "Phase N — Name", and the git ref drift and violations were limited to. Both are omitted when not set.
+
 meta fields:
 	•	model, temperature — the values the run was configured with (flags or library options), never values reported by the model. temperature shows the configured value even when the provider rejected it and its default applied (§18).
 	•	coverage_complete — always present. false when the tool filled any coverage entry the model did not provide (§18); the score and verdict are then provisional.
@@ -220,6 +227,7 @@ meta fields:
 	•	inventory_signatures_omitted — Go symbols were listed by name only to fit the inventory cap (§19); omitted when false.
 	•	inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted — part of the inventory was left out to fit the cap, and how many entries of each kind; omitted when false or 0.
 	•	cached — the result came from the result cache and no model call was made (§23); omitted when false.
+	•	findings_out_of_scope — drift findings and violations dropped because they cite no file changed since input.since (§27); omitted when 0.
 
 ⸻
 
@@ -516,6 +524,8 @@ Every format renders the same report; --severity-threshold filters findings in a
 	•	agent — compact single-line JSON for an agent’s self-correction loop: the summary with coverage counts by status; warnings in plain words (provisional coverage, truncated inventory, response cut at --max-tokens); gaps, holding only items that are not IMPLEMENTED, each with its line range, a note capped at 200 characters, and up to three evidence locations; the drift findings and violations; and next_actions, each {action, ref, target}. next_actions are ordered by severity (CRITICAL, WARN, INFO, then any other value), violations before drift findings within a severity, then implement actions, then complete actions, each group in report order; only the first 10 are kept and next_actions_omitted counts the rest. action is fix for a violation, remove_or_authorize for a drift finding, implement for a NOT_IMPLEMENTED item, and complete for a PARTIAL one; ref names the entry that says why; target is path:symbol when known. Items a violation already covers, and items the model never evaluated, get no action.
 	•	md — Markdown. Coverage tables list only rows that need work plus a count of IMPLEMENTED rows; --show-aligned lists every row.
 
+A scoped report (§27) says so: agent output carries scope {phase, since} and, when findings were dropped as out of scope, a warning that counts them; md adds a Scope line under the summary.
+
 Whatever the format, and also with --out, check prints one summary line to stderr:
 
 realitycheck: verdict=<VERDICT> score=<n> critical=<n> warn=<n> info=<n>
@@ -545,6 +555,7 @@ pkg/realitycheck exposes the check pipeline to Go programs that embed RealityChe
 	•	Check(ctx, CheckOptions) runs the same steps as the check command and returns the assembled Report. CheckOptions mirrors the CLI flags; spec and plan may be given as file paths or as in-memory text with a display name.
 	•	BuildReport, RenderReport (json, agent, md; md lists every coverage row), SummaryLine, severity filters, verdict threshold helpers, provider and profile listings, and DefaultCacheDir.
 	•	Errors are *Error values whose Kind is input, provider, model_output, or internal; these correspond to the CLI’s exit codes 3, 4, 5, and 1.
+	•	CheckOptions.Phase and CheckOptions.Since scope a check like --phase and --since (§27); Since "HEAD" is --changed-only. An invalid value is an input error.
 	•	The library caches only when CheckOptions.CacheDir is set. A cache directory it cannot use fails Check with an internal error instead of running uncached.
 	•	The schema types are re-exported as aliases so callers need no internal imports.
 
@@ -571,3 +582,24 @@ The suite becomes:
 	•	Prism — code quality
 
 That’s a full system.
+
+⸻
+
+27. Scoped Checks
+
+An agent works one plan phase at a time and edits a few files at a time. Two options narrow a check to that work.
+
+--phase <n|name> checks one plan phase:
+	•	A phase is a section whose heading reads “Phase N” with an optional title (“## Phase 3”, “Phase 3 — Code Analysis”, “Phase 3: Parsing”). An item belongs to the last phase heading before it; headings inside a phase do not end it, including a sub-heading that directly follows the phase heading. Phase numbers must increase through the document: a phase heading whose number is not higher than the current phase’s (such as an example plan quoted inside a step) does not start a new phase.
+	•	The value selects a phase by number (“3” or “Phase 3”) or by name, case-insensitively: an exact match of the title or heading, else a unique part of the title.
+	•	Only the selected phase’s steps need coverage. IDs are assigned before scoping, sequentially in document order over the whole plan (PLAN-001, PLAN-002, …), so the phase’s steps keep the IDs a full run gives them. Items before it (earlier phases, and anything before the first phase heading) are sent as context without IDs, so they authorize existing code without needing coverage. Items of later phases are not sent and are never reported as missing.
+	•	The prompt names the phase and explains this. Spec coverage is unchanged: every requirement still needs an entry.
+	•	It exits 3 when the plan has no phase headings, when no phase matches (listing the phases), or when the value matches more than one.
+
+--since <git-ref> limits drift and violations to changed files; --changed-only is --since HEAD:
+	•	The changed files are those under the code root that differ from the ref: committed since it, staged, unstaged, or untracked and not ignored. Deleted files are left out. Only files in the code inventory are listed.
+	•	The prompt lists them and says to report drift and violations only for code in them, with the rest of the inventory as context. When none changed, it says so.
+	•	After validation, every drift finding and violation that cites no changed file is dropped and counted in meta.findings_out_of_scope; this is deterministic, whatever the model reported. Coverage is not scoped.
+	•	It exits 3 when the code root is not in a git work tree, when the ref is unknown or starts with “-”, or when both --since and --changed-only are given.
+
+Both options are part of the prompt, so they are part of the cache key (§23).
