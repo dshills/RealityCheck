@@ -14,6 +14,8 @@ func CanonicalProvider(name string) (canonical string, ok bool) {
 		return "anthropic", true
 	case "openai":
 		return "openai", true
+	case "openrouter":
+		return "openrouter", true
 	case "google", "gemini":
 		return "google", true
 	}
@@ -21,7 +23,7 @@ func CanonicalProvider(name string) (canonical string, ok bool) {
 }
 
 // ProviderNames lists the accepted provider names and aliases for messages.
-const ProviderNames = "anthropic|claude, openai, google|gemini"
+const ProviderNames = "anthropic|claude, openai, openrouter, google|gemini"
 
 // APIKeyEnvVars returns the environment variables that can hold the API key
 // for a canonical provider, in lookup order.
@@ -29,6 +31,8 @@ func APIKeyEnvVars(provider string) []string {
 	switch provider {
 	case "openai":
 		return []string{"OPENAI_API_KEY"}
+	case "openrouter":
+		return []string{"OPENROUTER_API_KEY"}
 	case "google":
 		return []string{"GOOGLE_API_KEY", "GEMINI_API_KEY"}
 	default:
@@ -52,6 +56,10 @@ func DefaultModel(provider string) string {
 	switch provider {
 	case "openai":
 		return "gpt-4o"
+	case "openrouter":
+		// OpenRouter names models "vendor/model"; this one supports
+		// structured outputs.
+		return "anthropic/claude-sonnet-5.5"
 	case "google":
 		return "gemini-2.5-flash"
 	default:

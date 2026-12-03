@@ -270,7 +270,7 @@ func TestIntegration_TruncatedResponse_ExitsFourWithHint(t *testing.T) {
 }
 
 func TestIntegration_ProviderAliases(t *testing.T) {
-	for alias, want := range map[string]string{"gemini": "google", "Claude": "anthropic"} {
+	for alias, want := range map[string]string{"gemini": "google", "Claude": "anthropic", "OpenRouter": "openrouter"} {
 		t.Run(alias, func(t *testing.T) {
 			var gotProvider, gotModel string
 			orig := llm.NewProvider

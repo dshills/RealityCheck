@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,22 +15,46 @@ import (
 	"github.com/openai/openai-go/shared"
 )
 
-// openaiProvider implements Provider using the OpenAI SDK.
+// openaiProvider implements Provider using the OpenAI SDK, for OpenAI and
+// for OpenAI-compatible services such as OpenRouter.
 type openaiProvider struct {
 	client openai.Client
 	model  string
+	// name prefixes errors: "openai" or "openrouter".
+	name string
 	// noTemperature is set once the model rejects a temperature, so later
 	// calls (such as the repair attempt) omit it instead of failing first.
 	noTemperature atomic.Bool
 }
 
 func newOpenAIProvider(model string) (Provider, error) {
-	apiKey := os.Getenv("OPENAI_API_KEY")
+	return newOpenAICompatible("openai", "OPENAI_API_KEY", model)
+}
+
+// openRouterBaseURL is OpenRouter's OpenAI-compatible API; tests point it at
+// a local server.
+var openRouterBaseURL = "https://openrouter.ai/api/v1"
+
+// newOpenRouterProvider reaches any OpenRouter model ("vendor/model") through
+// its OpenAI-compatible chat completions API. OpenRouter accepts
+// max_completion_tokens and silently drops parameters a model does not
+// support, such as temperature on reasoning models, so requests are the same
+// as OpenAI's.
+func newOpenRouterProvider(model string) (Provider, error) {
+	return newOpenAICompatible("openrouter", "OPENROUTER_API_KEY", model,
+		option.WithBaseURL(openRouterBaseURL),
+		// Optional app attribution, shown in OpenRouter's usage pages.
+		option.WithHeader("X-OpenRouter-Title", "RealityCheck"),
+	)
+}
+
+func newOpenAICompatible(name, keyEnv, model string, opts ...option.RequestOption) (Provider, error) {
+	apiKey := os.Getenv(keyEnv)
 	if apiKey == "" {
-		return nil, fmt.Errorf("llm: OPENAI_API_KEY environment variable not set")
+		return nil, fmt.Errorf("llm: %s environment variable not set", keyEnv)
 	}
-	client := openai.NewClient(option.WithAPIKey(apiKey))
-	return &openaiProvider{client: client, model: model}, nil
+	client := openai.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...)
+	return &openaiProvider{client: client, model: model, name: name}, nil
 }
 
 func (p *openaiProvider) Complete(
@@ -90,9 +115,16 @@ func (p *openaiProvider) Generate(ctx context.Context, req Request) (Response, e
 		resp, err = p.client.Chat.Completions.New(ctx, params)
 	}
 	if err != nil {
-		return Response{}, fmt.Errorf("openai: chat.completions.new: %w", err)
+		return Response{}, fmt.Errorf("%s: chat.completions.new: %w", p.label(), err)
 	}
-	return openaiResponse(resp)
+	return openaiResponse(p.label(), resp)
+}
+
+func (p *openaiProvider) label() string {
+	if p.name == "" {
+		return "openai"
+	}
+	return p.name
 }
 
 // temperatureRejected reports whether err is the model refusing any
@@ -108,15 +140,61 @@ func temperatureRejected(err error) bool {
 
 // openaiResponse extracts text and truncation. Empty content cut off at the
 // token limit is returned as truncated rather than as an error, so Analyze
-// can say to raise --max-tokens.
-func openaiResponse(resp *openai.ChatCompletion) (Response, error) {
+// can say to raise --max-tokens. name prefixes errors.
+func openaiResponse(name string, resp *openai.ChatCompletion) (Response, error) {
+	if err := inBandError(resp.RawJSON()); err != nil {
+		return Response{}, fmt.Errorf("%s: %w", name, err)
+	}
 	if len(resp.Choices) == 0 {
-		return Response{}, fmt.Errorf("openai: response contained no choices")
+		return Response{}, fmt.Errorf("%s: response contained no choices", name)
 	}
 	choice := resp.Choices[0]
 	truncated := choice.FinishReason == "length"
 	if choice.Message.Content == "" && !truncated {
-		return Response{}, fmt.Errorf("openai: response contained no content")
+		return Response{}, fmt.Errorf("%s: response contained no content", name)
 	}
 	return Response{Text: choice.Message.Content, Truncated: truncated}, nil
+}
+
+// inBandError reports an error carried in a 200 response. OpenRouter does
+// this when generation fails after the request was accepted: a top-level
+// "error", or a choice with finish_reason "error" and its own "error". The
+// partial content of such a response must not be treated as the answer.
+func inBandError(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	type apiError struct {
+		Message string `json:"message"`
+		Code    any    `json:"code"`
+	}
+	var body struct {
+		Error   *apiError `json:"error"`
+		Choices []struct {
+			FinishReason string    `json:"finish_reason"`
+			Error        *apiError `json:"error"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal([]byte(raw), &body) != nil {
+		return nil // the SDK already decoded it; nothing more to learn
+	}
+	describe := func(e *apiError) error {
+		if e.Code != nil {
+			return fmt.Errorf("model error (code %v): %s", e.Code, e.Message)
+		}
+		return fmt.Errorf("model error: %s", e.Message)
+	}
+	if body.Error != nil {
+		return describe(body.Error)
+	}
+	if len(body.Choices) > 0 {
+		c := body.Choices[0]
+		if c.Error != nil {
+			return describe(c.Error)
+		}
+		if c.FinishReason == "error" {
+			return fmt.Errorf("model error: generation failed (finish_reason \"error\")")
+		}
+	}
+	return nil
 }

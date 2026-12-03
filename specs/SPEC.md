@@ -100,7 +100,7 @@ Flag	Description
 --show-aligned	With --format md, also list IMPLEMENTED coverage rows
 --out	Write output to file
 --profile <name>	Intent enforcement profile: general (default), strict-api, data-pipeline, or library
---provider <name>	LLM provider: anthropic (alias claude, default), openai, google (alias gemini)
+--provider <name>	LLM provider: anthropic (alias claude, default), openai, openrouter, google (alias gemini)
 --model <id>	Model ID (default per provider, §18)
 --strict	No inferred intent, no benefit of doubt
 --fail-on <level>	Exit 2 if verdict ≥ level; one of ALIGNED, PARTIALLY_ALIGNED, DRIFT_DETECTED, VIOLATION. Unset: never exit 2
@@ -387,9 +387,12 @@ Providers
 Provider	Aliases	API key environment variable	Default model
 anthropic	claude	ANTHROPIC_API_KEY	claude-opus-4-6
 openai		OPENAI_API_KEY	gpt-4o
+openrouter		OPENROUTER_API_KEY	anthropic/claude-sonnet-5.5
 google	gemini	GOOGLE_API_KEY, then GEMINI_API_KEY	gemini-2.5-flash
 
 Unless --offline is set, a missing API key for the selected provider exits 4 before any model call. An unknown provider name exits 3.
+
+openrouter reaches any model OpenRouter serves, named "vendor/model" (for example openai/gpt-6.1-sol), through its OpenAI-compatible chat completions API at https://openrouter.ai/api/v1. Requests are the same as OpenAI's. OpenRouter drops parameters a model does not support (such as temperature on reasoning models) instead of rejecting them. An HTTP 200 response that carries a top-level error, or whose first choice has finish_reason error, must be treated as a provider error (exit 4), never as the model's answer.
 
 Prompt Requirements
 	•	SPEC.md with line numbers
@@ -405,7 +408,7 @@ Output Rules
 	•	No prose outside JSON
 	•	Drift and violations are emitted before coverage, so a response cut off at --max-tokens loses coverage entries first
 
-When --structured-output is true (the default), the output schema is also passed to the provider’s native structured output (Anthropic output_config.format, OpenAI strict json_schema, Gemini responseSchema with explicit property ordering). When false, the schema is conveyed in the prompt only.
+When --structured-output is true (the default), the output schema is also passed to the provider’s native structured output (Anthropic output_config.format, OpenAI and OpenRouter strict json_schema, Gemini responseSchema with explicit property ordering). When false, the schema is conveyed in the prompt only.
 
 Validation
 	•	JSON parse
@@ -430,7 +433,7 @@ A retry that re-sends the same request is not a follow-up call. Two kinds are al
 	•	Transient transport failures (rate limits, server errors, dropped connections), retried by the provider SDK.
 	•	A rejected temperature: when the provider answers HTTP 400 because the model accepts no temperature (OpenAI error code unsupported_value or unsupported_parameter on param temperature; an Anthropic invalid_request_error whose message calls temperature deprecated or not supported), the request is retried once without a temperature and later calls in the same run omit it. An out-of-range temperature is not retried and exits 4.
 
-Anthropic requests are streamed so that --max-tokens values above the SDK’s non-streaming limit work. OpenAI requests send --max-tokens as max_completion_tokens.
+Anthropic requests are streamed so that --max-tokens values above the SDK’s non-streaming limit work. OpenAI and OpenRouter requests send --max-tokens as max_completion_tokens.
 
 ⸻
 

@@ -366,6 +366,7 @@ func KnownProviders() []ProviderModel {
 	return []ProviderModel{
 		{Provider: "anthropic", DefaultModel: DefaultModelForProvider("anthropic"), APIKeyEnv: APIKeyEnvVar("anthropic")},
 		{Provider: "openai", DefaultModel: DefaultModelForProvider("openai"), APIKeyEnv: APIKeyEnvVar("openai")},
+		{Provider: "openrouter", DefaultModel: DefaultModelForProvider("openrouter"), APIKeyEnv: APIKeyEnvVar("openrouter")},
 		{Provider: "google", DefaultModel: DefaultModelForProvider("google"), APIKeyEnv: APIKeyEnvVar("google")},
 	}
 }

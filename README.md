@@ -46,7 +46,7 @@ cd realitycheck
 go build ./cmd/realitycheck
 ```
 
-Requires `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) to be set, depending on the provider used.
+Requires `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) to be set, depending on the provider used.
 
 ---
 
@@ -71,7 +71,7 @@ realitycheck check [path] [flags]
 --show-aligned             With --format md, also list IMPLEMENTED coverage rows
 --out <file>               Write output to file instead of stdout
 --profile <name>           Enforcement profile: general, strict-api, data-pipeline, library
---provider <name>          LLM provider: anthropic (alias claude), openai, google (alias gemini) (default: anthropic)
+--provider <name>          LLM provider: anthropic (alias claude), openai, openrouter, google (alias gemini) (default: anthropic)
 --strict                   No inferred intent; escalate drift severities
 --fail-on <verdict>        Exit 2 if verdict >= level (ALIGNED|PARTIALLY_ALIGNED|DRIFT_DETECTED|VIOLATION)
 --severity-threshold <s>   Filter output to findings at or above INFO|WARN|CRITICAL
@@ -99,6 +99,9 @@ realitycheck check \
 
 # Use OpenAI or Google for a second opinion
 realitycheck check --spec SPEC.md --plan PLAN.md --code-root . --provider openai --format md
+
+# Any model OpenRouter serves, named vendor/model (default anthropic/claude-sonnet-5.5)
+realitycheck check --spec SPEC.md --plan PLAN.md --code-root . --provider openrouter --model openai/gpt-6.1-sol
 realitycheck check --spec SPEC.md --plan PLAN.md --code-root . --provider google --format md
 ```
 
@@ -194,8 +197,8 @@ TypeScript, Python, and Rust files; elsewhere only the path is checked.
 ### Structured output
 
 By default the report schema is passed to the provider's native structured
-output: Anthropic `output_config.format`, OpenAI strict `json_schema`, and
-Gemini `responseSchema` with explicit property ordering. Each provider also
+output: Anthropic `output_config.format`, OpenAI and OpenRouter strict
+`json_schema`, and Gemini `responseSchema` with explicit property ordering. Each provider also
 reports when it stopped at `--max-tokens`, and the tool uses that instead of
 guessing from broken JSON. Anthropic requests are streamed, so raising
 `--max-tokens` past the SDK's non-streaming limit works.
@@ -206,6 +209,14 @@ and newer Anthropic models (e.g. `claude-sonnet-5-5`) reject it as deprecated.
 When the API rejects it, the request is retried once without it, and the
 model's default applies (the report's `meta.temperature` still shows the flag
 value). An out-of-range value still fails.
+
+OpenRouter requests are OpenAI requests sent to `https://openrouter.ai/api/v1`,
+so the same applies, with two differences. OpenRouter drops parameters a model
+does not support (such as `--temperature` on reasoning models) instead of
+rejecting them. And it can report a failure inside an HTTP 200 response; that
+is treated as a provider error (exit 4), never as the model's answer. Not every
+OpenRouter model supports structured outputs; if one rejects it, pass
+`--structured-output=false`.
 
 ### Coverage completeness
 

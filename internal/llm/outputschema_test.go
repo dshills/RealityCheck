@@ -182,13 +182,13 @@ func TestProviderResponses_EmptyButTruncated(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"choices":[{"finish_reason":"length","message":{"content":""}}]}`), &oc); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := openaiResponse(&oc); err != nil || !o.Truncated {
+	if o, err := openaiResponse("openai", &oc); err != nil || !o.Truncated {
 		t.Errorf("openai: %+v, %v", o, err)
 	}
 	if err := json.Unmarshal([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":""}}]}`), &oc); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openaiResponse(&oc); err == nil {
+	if _, err := openaiResponse("openai", &oc); err == nil {
 		t.Error("openai: empty, not truncated should error")
 	}
 

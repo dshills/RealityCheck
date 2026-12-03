@@ -6,6 +6,7 @@ func TestCanonicalProvider(t *testing.T) {
 	for in, want := range map[string]string{
 		"anthropic": "anthropic", "Claude": "anthropic", " claude ": "anthropic",
 		"openai": "openai", "OpenAI": "openai",
+		"openrouter": "openrouter", " OpenRouter ": "openrouter",
 		"google": "google", "gemini": "google", "GEMINI": "google",
 	} {
 		got, ok := CanonicalProvider(in)
@@ -56,5 +57,14 @@ func TestDefaultNewProvider_ResolvesAliases(t *testing.T) {
 	}
 	if _, err := defaultNewProvider("bogus", "m"); err == nil {
 		t.Error("unknown provider should error")
+	}
+}
+
+func TestOpenRouterKeyAndDefaultModel(t *testing.T) {
+	if got := APIKeyEnvVars("openrouter"); len(got) != 1 || got[0] != "OPENROUTER_API_KEY" {
+		t.Errorf("APIKeyEnvVars(openrouter) = %v", got)
+	}
+	if m := DefaultModel("openrouter"); m != "anthropic/claude-sonnet-5.5" {
+		t.Errorf("DefaultModel(openrouter) = %q", m)
 	}
 }

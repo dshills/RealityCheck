@@ -595,16 +595,17 @@ Done when: unit tests show grouping, directory collapsing, indirect stripping, t
 
 Step 21: Additional providers
 
-Add OpenAI and Google providers alongside Anthropic (SPEC §18).
+Add OpenAI, OpenRouter, and Google providers alongside Anthropic (SPEC §18).
 - CanonicalProvider maps names case-insensitively, with aliases claude → anthropic and gemini → google; unknown names exit 3
-- API keys: ANTHROPIC_API_KEY; OPENAI_API_KEY; GOOGLE_API_KEY, then GEMINI_API_KEY
-- Default models: claude-opus-4-6, gpt-4o, gemini-2.5-flash
+- API keys: ANTHROPIC_API_KEY; OPENAI_API_KEY; OPENROUTER_API_KEY; GOOGLE_API_KEY, then GEMINI_API_KEY
+- Default models: claude-opus-4-6, gpt-4o, anthropic/claude-sonnet-5.5 (openrouter), gemini-2.5-flash
 - OpenAI (github.com/openai/openai-go): chat completions, --max-tokens sent as max_completion_tokens, Truncated when finish_reason is length
+- OpenRouter: the OpenAI provider with base URL https://openrouter.ai/api/v1 and an optional X-OpenRouter-Title attribution header; an error carried in a 200 response (top-level error, or a choice with finish_reason error) is returned as a provider error
 - Google (google.golang.org/genai): one client per provider, JSON response MIME type, Truncated when the finish reason is MAX_TOKENS
 - Temperature fallback for OpenAI and Anthropic: on an HTTP 400 that says the model accepts no temperature (SPEC §18), retry once without temperature and remember that on the provider so later calls in the run (such as the follow-up call) omit it; an out-of-range temperature is not retried
 - Provider SDKs keep their default retries for transient transport failures
 
-Done when: unit tests cover alias resolution, key lookup order, and default models; httptest-based tests show each of OpenAI and Anthropic retries once without a rejected temperature, keeps an accepted one, and fails an out-of-range one without retrying; an integration test runs the CLI with each alias.
+Done when: unit tests cover alias resolution, key lookup order, and default models; an httptest-based test shows the OpenRouter request's URL, auth, attribution header, and body, and that an in-band 200 error fails the call; httptest-based tests show each of OpenAI and Anthropic retries once without a rejected temperature, keeps an accepted one, and fails an out-of-range one without retrying; an integration test runs the CLI with each alias.
 
 ⸻
 

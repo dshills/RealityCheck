@@ -1036,6 +1036,8 @@ func defaultNewProvider(providerName, model string) (Provider, error) {
 	switch canonical {
 	case "openai":
 		return newOpenAIProvider(model)
+	case "openrouter":
+		return newOpenRouterProvider(model)
 	case "google":
 		return newGoogleProvider(model)
 	default:
