@@ -20,14 +20,21 @@ checks every case with each model. With the defaults that is 4 cases, each clean
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--provider` | `openrouter` | LLM provider |
 | `--models` | the provider's default | comma-separated model IDs, all run with one provider |
 | `--runs` | 3 | runs of each case variant per model |
 | `--cases` | all | comma-separated case IDs |
 | `--parallel` | 6 | checks at once; lower it if OpenRouter refuses requests for its in-flight budget |
 | `--timeout` | 10m | limit for one check |
 | `--max-tokens` | 16384 | as the CLI's `--max-tokens` |
+| `--coverage-batch` | the CLI's | as the CLI's `--coverage-batch`; negative for one call |
+| `--coverage-model` | | as the CLI's `--coverage-model`: coverage from this model, of the same provider |
+| `--compare` | | as the CLI's `--compare`: `provider:model` list each `--models` run is compared with; only findings every model reports are graded |
+| `--include-source` | | as the CLI's `--include-source`; `cited` verifies CRITICAL findings against their source |
+| `--corpus` | `eval/testdata` | corpus directory |
 | `--out` | `eval/results/<time>` | results directory |
 | `--summarize <dir>` | | rewrite `summary.md` from an earlier `results.jsonl`, with no model calls |
+| `--dry-run` | | list what would run, without calling any model |
 
 Each check goes through `realitycheck.Check` with the CLI's defaults and no result cache, so repeated runs measure the model's real spread rather than replaying a stored answer. A check OpenRouter refuses for its in-flight budget (402 `in_flight_budget_exhausted`) is retried after a minute, up to five times; that is the account's state, not the model's.
 

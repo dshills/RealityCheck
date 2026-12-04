@@ -53,8 +53,17 @@ Requires `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `GOOGLE
 ## Usage
 
 ```bash
-realitycheck check [path] [flags]
+realitycheck check [path] [flags]   # check code against its spec and plan
+realitycheck baseline add|remove|show   # accept findings so later checks leave them out
+realitycheck cache show|clear       # inspect or empty the result cache
+realitycheck mcp [run flags]        # serve check and baseline_add as MCP tools
 ```
+
+Every flag of `check` that sets a run option also reads an environment
+variable (`--provider` → `REALITYCHECK_LLM_PROVIDER`, `--model` →
+`REALITYCHECK_LLM_MODEL`, `--max-tokens` → `REALITYCHECK_LLM_MAX_TOKENS`,
+and `REALITYCHECK_<FLAG>` for most others; `realitycheck check --help` names
+each). A flag given on the command line wins.
 
 ### Required flags
 
@@ -157,9 +166,11 @@ and tool build all match is answered from the cache in milliseconds, with no
 LLM call and `meta.cached: true`; strict escalation, scoring, severity
 filtering, and rendering still run. The key covers the spec and plan items, the
 inventory (paths, symbols, signatures, tests, manifests), the profile, strict
-mode, provider, model, temperature, max tokens, structured output, and the tool
-build (a hash of the `realitycheck` binary, so upgrading or rebuilding starts
-fresh). Edits that leave the inventory unchanged, such as comments, function
+mode, scope, provider, model, temperature, max tokens, structured output,
+`--coverage-batch`, `--coverage-model`, `--include-source` (with the content
+of every Go file when it is on), and the tool build (a hash of the
+`realitycheck` binary, so upgrading or rebuilding starts fresh). With
+`--compare`, each compared model's findings are cached on their own. Edits that leave the inventory unchanged, such as comments, function
 bodies, or doc contents, therefore hit the cache; changing a signature,
 adding a file, or editing the spec misses it.
 
@@ -251,6 +262,28 @@ unchanged input returns at once and `baseline_add` can accept the last
 check's findings. Errors come back as tool errors with the reason. A check of
 a large spec can take minutes; raise the client's tool timeout if it gives up
 first.
+
+### Library
+
+`pkg/realitycheck` runs the same check from Go, with no files to write or
+read back:
+
+```go
+opts := realitycheck.DefaultCheckOptions()
+opts.SpecPath, opts.PlanPath, opts.CodeRoot = "specs/SPEC.md", "specs/PLAN.md", "."
+opts.Provider, opts.Model = "openrouter", "anthropic/claude-sonnet-5.5"
+res, err := realitycheck.Check(ctx, opts)
+if err != nil {
+	var e *realitycheck.Error // e.Kind: input, provider, model_output, internal
+	...
+}
+out, _ := realitycheck.RenderReport(res.Report, "agent")
+```
+
+`CheckOptions` mirrors the CLI's flags; the spec and plan may also be given as
+text (`SpecText`, `PlanText`). Unlike the CLI, the library caches, remembers
+runs, and reads a baseline only when asked (`CacheDir`, `HistoryDir`,
+`BaselinePath`).
 
 ---
 
@@ -382,9 +415,12 @@ system prompt, spec, and plan) and ends with what does not (the scope and
 the code inventory), so providers can reuse the start from their prompt
 caches. OpenAI and Gemini do so on their own. Anthropic models, directly or
 through OpenRouter, cache only a marked prefix, so RealityCheck marks it
-(`--prompt-cache`, on by default) for the first call and a repair. Through
+(`--prompt-cache`, on by default) for the first call and a repair; in a
+batched run (see "Batched coverage") every batch also marks the end of the
+inventory, so the batches after the first read it from the cache. Through
 OpenRouter it also names a session from a hash of the cached text, which
-keeps reruns over changed code on the upstream that holds the cache.
+keeps reruns over changed code on the upstream that holds the cache; direct
+OpenAI requests name a `prompt_cache_key` the same way.
 
 Measured with claude-haiku-5.5 through OpenRouter on a small eval case,
 rerunning with a changed inventory each time:
@@ -545,8 +581,9 @@ each catch the defects on their own.
   or plan), `implement` a NOT_IMPLEMENTED item, `complete` a PARTIAL one; `ref`
   names the entry that says why, and `target` is `path:symbol` when known. Items
   a violation already covers, and placeholders the model never evaluated, get no
-  action. On this repository's self-check the report shrinks from 108 KB to
-  27 KB.
+  action. Each finding carries its `fingerprint` and `delta`, and with
+  `--compare` its `consensus`; a finding without consensus gets no action. On
+  this repository's self-check the report shrinks from 108 KB to 27 KB.
 - `md`: Markdown with the coverage tables reduced to the rows that need work
   and a count of the IMPLEMENTED ones; `--show-aligned` lists them all.
 
@@ -561,8 +598,10 @@ an agent can gate without reading the report:
 realitycheck: verdict=VIOLATION score=73 critical=1 warn=1 info=0
 ```
 
-` provisional` is appended when coverage is incomplete and ` cached` when the
-result came from the cache. The library renders the same formats through
+The line gains `new=N resolved=N` when there is a previous run to compare
+with, `baselined=N` and `unconfirmed=N` when the baseline or `--compare` set
+findings aside, ` provisional` when coverage is incomplete, and ` cached` when
+the result came from the cache. The library renders the same formats through
 `RenderReport` (whose `md` keeps every row) and the line through `SummaryLine`.
 
 ---
@@ -598,20 +637,23 @@ that rule, so behavior a name only implies counts as missing evidence.
 ## Architecture
 
 ```
-cmd/realitycheck/     CLI entry point (cobra) and the MCP server
-pkg/realitycheck/     Library API: Check, rendering, schema types
-internal/schema/      Canonical data types
-internal/spec/        SPEC.md parser
-internal/plan/        PLAN.md parser
-internal/codeindex/   Code inventory (symbols, tests, manifests)
-internal/cache/       On-disk result cache
-internal/findings/    Fingerprints, baseline, run history, and the delta
-internal/profile/     Enforcement profiles
-internal/llm/         LLM provider, prompt builder, response validator
-internal/coverage/    Coverage analysis helpers
-internal/drift/       Drift severity helpers
-internal/verdict/     Scoring and verdict logic
-internal/render/      JSON and Markdown renderers
+cmd/realitycheck/       CLI entry point (cobra) and the MCP server
+cmd/realitycheck-eval/  Model eval runner (see eval/README.md)
+pkg/realitycheck/       Library API: Check, rendering, schema types
+internal/schema/        Canonical data types
+internal/mdparse/       Markdown item splitting and classification
+internal/spec/          SPEC.md parser
+internal/plan/          PLAN.md parser and phase scoping
+internal/codeindex/     Code inventory (symbols, tests, manifests) and changed files
+internal/cache/         On-disk result cache
+internal/findings/      Fingerprints, baseline, run history, the delta, and the --compare merge
+internal/profile/       Enforcement profiles
+internal/llm/           Providers, prompts, batching, retries, response validation
+internal/coverage/      Coverage normalization and placeholders
+internal/drift/         Drift severity helpers
+internal/verdict/       Scoring and verdict logic
+internal/render/        JSON, agent, and Markdown renderers
+internal/eval/          Eval corpus, grading, and summaries
 ```
 
 Supported languages: Go, JavaScript/TypeScript, Python, Rust. Go files are
@@ -712,7 +754,12 @@ go build ./cmd/realitycheck
 
 # Lint
 go vet ./...
+golangci-lint run ./...
 ```
+
+Changes to prompts, the inventory, or model handling should be measured with
+the eval (`eval/README.md`) on several models before and after: such changes
+have improved one model while regressing another.
 
 ---
 
@@ -720,5 +767,7 @@ go vet ./...
 
 - No telemetry emitted by default
 - Raw code is **never** sent to the LLM by default — only file paths, symbol names, Go declaration signatures and imports, the first sentence of exported Go doc comments (`--doc-comments=false` drops these), and dependency manifest text. `--include-source=cited` is the one exception: it sends the bodies of the Go declarations that CRITICAL findings cite, and only when asked for
+- `--compare` sends the same prompt (spec, plan, and inventory) to every compared provider as well
 - `--debug` prints the assembled prompt to stderr (no redaction needed since code content is absent)
+- `realitycheck mcp` writes only protocol messages to stdout; warnings and `--debug` output go to stderr
 - Cached results hold the model's findings (descriptions, evidence paths and symbols), never source; the cache directory is kept `0700` (an existing permissive one is tightened, or caching is disabled) and entries are `0600`
