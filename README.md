@@ -83,6 +83,7 @@ realitycheck check [path] [flags]
 --include-tests=false      Leave test files and test functions out of the code inventory
 --doc-comments=false       Leave Go doc comments out of the code inventory (names and signatures only)
 --include-source=cited     Verify CRITICAL findings against the source they cite (sends source; see below)
+--prompt-cache=false       Do not mark the prompt for Anthropic's prompt cache (see "Prompt caching")
 --timeout <duration>       Limit on the run's model calls, retries included (default: 10m; 0 for none)
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
@@ -332,7 +333,8 @@ violations are complete is never trusted and goes through JSON repair instead.
 `meta.usage` reports what the run's model calls consumed: `calls`, `retries`,
 `input_tokens` (cached prompt tokens included), `cache_read_tokens` (the part
 of the input the provider served from its prompt cache, billed at a
-discount), `output_tokens` (hidden reasoning included), and `cost_usd` when
+discount), `cache_write_tokens` (the part written to it, billed at a
+premium), `output_tokens` (hidden reasoning included), and `cost_usd` when
 the provider reports a charge. OpenRouter does, so with `--provider
 openrouter` the cost is the actual charge; other providers report tokens
 only. A cached result has no `usage`, since no call was made. `--verbose`
@@ -342,9 +344,30 @@ prints the same as one line:
 [30.339s] usage: 1 call, 2,384 input tokens (2,381 from cache), 1,796 output tokens
 ```
 
-OpenAI and Gemini cache a repeated prompt prefix on their own; Anthropic
-models (directly or through OpenRouter) cache nothing unless the request
-marks the prefix, which RealityCheck does not do yet.
+### Prompt caching
+
+The prompt starts with what stays the same while the code changes (the
+system prompt, spec, and plan) and ends with what does not (the scope and
+the code inventory), so providers can reuse the start from their prompt
+caches. OpenAI and Gemini do so on their own. Anthropic models, directly or
+through OpenRouter, cache only a marked prefix, so RealityCheck marks it
+(`--prompt-cache`, on by default) for the first call and a repair. Through
+OpenRouter it also names a session from a hash of the cached text, which
+keeps reruns over changed code on the upstream that holds the cache.
+
+Measured with claude-haiku-5.5 through OpenRouter on a small eval case,
+rerunning with a changed inventory each time:
+
+```
+usage: 1 call, 5,127 input tokens (4,477 written to cache), ... $0.0025 reported cost
+usage: 1 call, 4,918 input tokens (4,477 from cache), ...       $0.0018 reported cost
+usage: 1 call, 4,837 input tokens (4,477 from cache), ...       $0.0016 reported cost
+```
+
+A cache write costs 1.25× the input price and a read 0.1×; the cache lives
+five minutes. A run that is not repeated within that time pays a quarter more
+for the cached part; `--prompt-cache=false` (or
+`REALITYCHECK_PROMPT_CACHE=0`) turns the markers off, for example in CI.
 
 ### Choosing a model
 

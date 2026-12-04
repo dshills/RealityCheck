@@ -57,6 +57,12 @@ type Request struct {
 	Temperature float64
 	// Schema, if non-nil, asks the provider to constrain the output to it.
 	Schema *OutputSchema
+	// Cache asks a provider that caches only marked prompt prefixes
+	// (Anthropic, directly or through OpenRouter) to cache the system
+	// prompt and the first CachePrefix bytes of User, the part that stays
+	// the same from run to run. Providers that cache on their own ignore it.
+	Cache       bool
+	CachePrefix int
 }
 
 // Response is a model reply.
@@ -74,8 +80,10 @@ type Usage struct {
 	InputTokens  int64
 	OutputTokens int64
 	// CacheReadTokens is the part of InputTokens served from the
-	// provider's prompt cache, billed at a discount.
-	CacheReadTokens int64
+	// provider's prompt cache, billed at a discount; CacheWriteTokens the
+	// part written to it, billed at a premium.
+	CacheReadTokens  int64
+	CacheWriteTokens int64
 	// CostUSD is the charge the provider reported for the call; CostKnown
 	// is false when it reported none (only OpenRouter reports one).
 	CostUSD   float64
@@ -92,6 +100,7 @@ type meter struct {
 	retries     int
 	in, out     int64
 	cacheRead   int64
+	cacheWrite  int64
 	cost        float64
 	costUnknown bool
 }
@@ -123,6 +132,7 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 	m.in += resp.Usage.InputTokens
 	m.out += resp.Usage.OutputTokens
 	m.cacheRead += resp.Usage.CacheReadTokens
+	m.cacheWrite += resp.Usage.CacheWriteTokens
 	if resp.Usage.CostKnown {
 		m.cost += resp.Usage.CostUSD
 	} else {
@@ -133,7 +143,7 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 
 // usage reports the totals; the cost only when every call reported one.
 func (m *meter) usage() *schema.Usage {
-	u := &schema.Usage{Calls: m.calls, Retries: m.retries, InputTokens: m.in, OutputTokens: m.out, CacheReadTokens: m.cacheRead}
+	u := &schema.Usage{Calls: m.calls, Retries: m.retries, InputTokens: m.in, OutputTokens: m.out, CacheReadTokens: m.cacheRead, CacheWriteTokens: m.cacheWrite}
 	if m.calls > 0 && !m.costUnknown {
 		cost := m.cost
 		u.CostUSD = &cost
@@ -184,6 +194,11 @@ type Options struct {
 	// drops the findings the model withdraws (--include-source=cited).
 	IncludeSource bool
 	SourceRoot    string
+	// PromptCache marks the stable start of the prompt (system prompt,
+	// spec, plan) for providers that cache only marked prefixes, so a
+	// repair call, and a rerun within the cache lifetime, read it at a
+	// discount instead of paying for it again.
+	PromptCache bool
 	// Timeout, if positive, bounds the run's model calls, retries
 	// included. When it runs out, the first call fails with ErrTimeout, and
 	// a coverage follow-up or source verification is skipped as if it had
@@ -213,6 +228,16 @@ func (o Options) request(system, user string, schema *OutputSchema) Request {
 	r := Request{System: system, User: user, MaxTokens: o.MaxTokens, Temperature: o.Temperature}
 	if o.StructuredOutput {
 		r.Schema = schema
+	}
+	return r
+}
+
+// cachedRequest is request with the system prompt and the first prefix
+// bytes of user marked for prompt caching, when PromptCache is on.
+func (o Options) cachedRequest(system, user string, prefix int, schema *OutputSchema) Request {
+	r := o.request(system, user, schema)
+	if o.PromptCache {
+		r.Cache, r.CachePrefix = true, prefix
 	}
 	return r
 }
@@ -265,7 +290,8 @@ func Analyze(
 ) (*schema.PartialReport, error) {
 	sysPrompt := buildSystemPrompt(prof, opts.Strict)
 	inventory := index.Render()
-	userPrompt := buildUserPrompt(specItems, planItems, inventory.Text, opts.Scope)
+	prefix, rest := buildUserPromptParts(specItems, planItems, inventory.Text, opts.Scope)
+	userPrompt := prefix + rest
 
 	if opts.Debug {
 		// Debug prints prompts to stderr. No redaction is needed because code
@@ -294,7 +320,7 @@ func Analyze(
 		defer cancel()
 	}
 	m := &meter{warnf: opts.warnf}
-	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, inventory, m)
+	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, len(prefix), inventory, m)
 	if err != nil && errors.Is(context.Cause(ctx), ErrTimeout) {
 		return nil, fmt.Errorf("%w (%s): %w", ErrTimeout, opts.Timeout, err)
 	}
@@ -323,6 +349,7 @@ func analyze(
 	prof profile.Profile,
 	opts Options,
 	sysPrompt, userPrompt string,
+	cachePrefix int,
 	inventory codeindex.Rendered,
 	m *meter,
 ) (*schema.PartialReport, error) {
@@ -338,7 +365,11 @@ func analyze(
 	specItems = mdparse.RequiredItems(specItems)
 	planItems = mdparse.RequiredItems(planItems)
 
-	resp, err := generate(ctx, provider, opts.request(sysPrompt, userPrompt, reportSchema))
+	// The first call and the repair start with the same system prompt
+	// and spec and plan; only they are marked for caching. The coverage
+	// follow-up and verification have prompts of their own, so marking
+	// them would pay for cache writes that are never read.
+	resp, err := generate(ctx, provider, opts.cachedRequest(sysPrompt, userPrompt, cachePrefix, reportSchema))
 	if err != nil {
 		return nil, fmt.Errorf("llm: complete: %w", err)
 	}
@@ -354,7 +385,7 @@ func analyze(
 		// response so the LLM has full context. This consumes the follow-up
 		// call, so no completion call is made afterwards.
 		repairPrompt := buildRepairPrompt(userPrompt, resp.Text, validationErrs)
-		resp2, err := generate(ctx, provider, opts.request(sysPrompt, repairPrompt, reportSchema))
+		resp2, err := generate(ctx, provider, opts.cachedRequest(sysPrompt, repairPrompt, cachePrefix, reportSchema))
 		if err != nil {
 			return nil, fmt.Errorf("llm: repair complete: %w", err)
 		}
@@ -1099,22 +1130,29 @@ var outputSchema = `Output schema (JSON only). Emit the keys in this order: drif
 // buildUserPrompt assembles the LLM user prompt around the rendered code
 // inventory.
 func buildUserPrompt(specItems []spec.Item, planItems []plan.Item, inventory string, scope Scope) string {
-	var sb strings.Builder
+	prefix, rest := buildUserPromptParts(specItems, planItems, inventory, scope)
+	return prefix + rest
+}
 
+// buildUserPromptParts splits the user prompt into the part that stays the
+// same from run to run while the code changes (the legend, spec, and plan),
+// which providers can cache, and the rest (the scope, which names changed
+// files, and the inventory).
+func buildUserPromptParts(specItems []spec.Item, planItems []plan.Item, inventory string, scope Scope) (prefix, rest string) {
+	var sb strings.Builder
 	sb.WriteString(documentLegend)
-	writeScope(&sb, scope)
 	sb.WriteString("\nSPEC.md:\n")
 	writeDocument(&sb, specItems)
-
 	sb.WriteString("\nPLAN.md:\n")
 	writeDocument(&sb, planItems)
+	prefix = sb.String()
 
+	sb.Reset()
+	writeScope(&sb, scope)
 	sb.WriteString("\nCODE INVENTORY:\n")
 	sb.WriteString(inventory)
-
 	sb.WriteString("\nProduce the JSON report now.")
-
-	return sb.String()
+	return prefix, sb.String()
 }
 
 // writeScope tells the model what a scoped run checks.
@@ -1270,8 +1308,11 @@ func anthropicParams(model string, req Request) (anthropic.MessageNewParams, err
 			{Text: req.System},
 		},
 		Messages: []anthropic.MessageParam{
-			anthropic.NewUserMessage(anthropic.NewTextBlock(req.User)),
+			anthropic.NewUserMessage(anthropicUserBlocks(req)...),
 		},
+	}
+	if req.Cache {
+		params.System[0].CacheControl = anthropic.NewCacheControlEphemeralParam()
 	}
 	if req.Schema != nil {
 		schema, err := req.Schema.anthropicMap()
@@ -1283,6 +1324,20 @@ func anthropicParams(model string, req Request) (anthropic.MessageNewParams, err
 		}
 	}
 	return params, nil
+}
+
+// anthropicUserBlocks is the user prompt as one text block, or, with a
+// cache prefix, two: the prefix marked for caching, then the rest.
+func anthropicUserBlocks(req Request) []anthropic.ContentBlockParamUnion {
+	if !req.Cache || req.CachePrefix <= 0 || req.CachePrefix > len(req.User) {
+		return []anthropic.ContentBlockParamUnion{anthropic.NewTextBlock(req.User)}
+	}
+	prefix := anthropic.TextBlockParam{Text: req.User[:req.CachePrefix], CacheControl: anthropic.NewCacheControlEphemeralParam()}
+	blocks := []anthropic.ContentBlockParamUnion{{OfText: &prefix}}
+	if rest := req.User[req.CachePrefix:]; rest != "" {
+		blocks = append(blocks, anthropic.NewTextBlock(rest))
+	}
+	return blocks
 }
 
 // Generate streams the response. The SDK refuses non-streaming requests
@@ -1361,8 +1416,9 @@ func anthropicResponse(msg *anthropic.Message) (Response, error) {
 	}
 	u := msg.Usage
 	return Response{Text: strings.Join(parts, ""), Truncated: truncated, Usage: Usage{
-		InputTokens:     u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutputTokens:    u.OutputTokens,
-		CacheReadTokens: u.CacheReadInputTokens,
+		InputTokens:      u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadInputTokens,
+		CacheWriteTokens: u.CacheCreationInputTokens,
 	}}, nil
 }

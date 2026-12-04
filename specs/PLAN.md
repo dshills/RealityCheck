@@ -718,6 +718,16 @@ Show what the run cost and whether prompt caching is working (SPEC §10 meta.usa
 
 Done when: tests read cached tokens from each provider's response, total them across a repair call, format the usage line (nil usage, singular, retries, cache, cost), and show the CLI prints it only with --verbose.
 
+Step 32: Prompt caching
+
+Let providers reuse the stable start of the prompt (SPEC §18 "Prompt caching").
+- internal/llm: buildUserPromptParts splits the user prompt into the legend, spec, and plan, then the scope, inventory, and instruction (scope moved after the plan); Request.Cache and CachePrefix; Options.PromptCache marks the first call and the repair only
+- Anthropic: cache_control on the system block and on a first user block holding the prefix. OpenRouter with an anthropic/ model: the same markers on content parts (SetExtraFields) and a session_id hashed from the model and cached text. Others: no markers
+- Usage.CacheWriteTokens from Anthropic cache_creation_input_tokens and OpenRouter prompt_tokens_details.cache_write_tokens, into meta.usage.cache_write_tokens and the usage line
+- CLI --prompt-cache (default true, REALITYCHECK_PROMPT_CACHE); library CheckOptions.DisablePromptCache
+
+Done when: tests show the prefix holds the spec and plan but no inventory or scope and does not change with them; Anthropic and OpenRouter requests carry the markers (and the session) only when asked, and other OpenRouter models never; only the first call and the repair are marked; cache writes are read from both providers; the library turns it off; and a live rerun over changed code reads the prefix from cache.
+
 ⸻
 
 Implementation Constraints (from SPEC)

@@ -233,9 +233,10 @@ type Usage struct {
 	InputTokens  int64 `json:"input_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
 	// CacheReadTokens is the part of InputTokens the provider served from
-	// its prompt cache.
-	CacheReadTokens int64    `json:"cache_read_tokens,omitempty"`
-	CostUSD         *float64 `json:"cost_usd,omitempty"`
+	// its prompt cache; CacheWriteTokens the part it wrote to it.
+	CacheReadTokens  int64    `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64    `json:"cache_write_tokens,omitempty"`
+	CostUSD          *float64 `json:"cost_usd,omitempty"`
 }
 
 // PartialReport contains only the fields populated by the LLM.

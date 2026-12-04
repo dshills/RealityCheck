@@ -459,3 +459,22 @@ func isKind(err error, kind ErrorKind) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Kind == kind
 }
+
+func TestCheck_PromptCacheOnByDefault(t *testing.T) {
+	g := &recordingGenerator{response: llm.Response{Text: completeResponse}}
+	install(t, g)
+	opts := baseOptions(t)
+	if _, err := Check(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.DisablePromptCache = true
+	if _, err := Check(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.got) != 2 {
+		t.Fatalf("requests = %d, want 2", len(g.got))
+	}
+	if !g.got[0].Cache || g.got[0].CachePrefix == 0 || g.got[1].Cache {
+		t.Errorf("cache flags: %+v / %+v", g.got[0].Cache, g.got[1].Cache)
+	}
+}

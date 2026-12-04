@@ -22,8 +22,13 @@ func UsageLine(u *schema.Usage) string {
 		fmt.Fprintf(&sb, " (%d retried)", u.Retries)
 	}
 	fmt.Fprintf(&sb, ", %s input tokens", thousands(u.InputTokens))
-	if u.CacheReadTokens > 0 {
+	switch {
+	case u.CacheReadTokens > 0 && u.CacheWriteTokens > 0:
+		fmt.Fprintf(&sb, " (%s from cache, %s written to it)", thousands(u.CacheReadTokens), thousands(u.CacheWriteTokens))
+	case u.CacheReadTokens > 0:
 		fmt.Fprintf(&sb, " (%s from cache)", thousands(u.CacheReadTokens))
+	case u.CacheWriteTokens > 0:
+		fmt.Fprintf(&sb, " (%s written to cache)", thousands(u.CacheWriteTokens))
 	}
 	fmt.Fprintf(&sb, ", %s output tokens", thousands(u.OutputTokens))
 	if u.CostUSD != nil {

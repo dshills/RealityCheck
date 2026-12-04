@@ -51,7 +51,8 @@ type Result struct {
 	CostUSD      *float64 `json:"cost_usd,omitempty"`
 	// CacheReadTokens is the part of InputTokens served from the
 	// provider's prompt cache.
-	CacheReadTokens int64 `json:"cache_read_tokens,omitempty"`
+	CacheReadTokens  int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64 `json:"cache_write_tokens,omitempty"`
 }
 
 func variantName(seeded bool) string {
@@ -214,7 +215,7 @@ func runOne(ctx context.Context, cfg Config, j job) (Result, error) {
 	report := res.Report
 	if u := report.Meta.Usage; u != nil {
 		r.Calls, r.InputTokens, r.OutputTokens, r.CostUSD = u.Calls, u.InputTokens, u.OutputTokens, u.CostUSD
-		r.CacheReadTokens = u.CacheReadTokens
+		r.CacheReadTokens, r.CacheWriteTokens = u.CacheReadTokens, u.CacheWriteTokens
 	}
 	g := GradeReport(j.c, j.seeded, report, j.items)
 	r.Grade = &g

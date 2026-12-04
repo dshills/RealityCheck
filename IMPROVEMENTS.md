@@ -158,6 +158,18 @@ There is no eviction yet: `cache show` reports the size, `cache clear` empties i
 
 ### 9. Provider prompt caching
 **Speed · Tokens**
+**Status: done** for Anthropic, directly and through OpenRouter; OpenAI and
+Gemini already cached the stable prefix on their own (a repeated gpt-6.1-sol
+run read 2,381 of 2,384 input tokens from cache). The system prompt, spec,
+and plan come first and are marked with `cache_control` for the first call
+and a repair; the scope and inventory follow. Through OpenRouter a
+`session_id` hashed from the cached text keeps reruns over changed code on
+the same upstream; without it a rerun could land elsewhere and write the
+cache again. Measured with claude-haiku-5.5 through OpenRouter, reruns over a
+changed inventory read 4,477 of about 5,000 input tokens from cache. Not
+done: Gemini's explicit context caching (implicit caching covers it with no
+storage charge), and marking the coverage follow-up, whose prompt differs;
+item 8's batches would share the prefix.
 - Order the prompt so the stable prefix (system prompt, output schema, spec,
   plan) comes first and the inventory last. Anthropic: mark the prefix with
   `cache_control: ephemeral`. Gemini: context caching for the same prefix.

@@ -100,6 +100,7 @@ type checkFlags struct {
 	since             string
 	changedOnly       bool
 	timeout           time.Duration
+	promptCache       bool
 	// cacheDir is where results are cached; empty disables the cache. The
 	// command sets it from --no-cache and the environment, so a checkFlags
 	// built directly (as in tests) never touches the user's cache.
@@ -156,6 +157,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().IntVar(&f.maxTokens, "max-tokens", llm.DefaultMaxTokens, "maximum tokens for LLM response (env: REALITYCHECK_LLM_MAX_TOKENS)")
 	cmd.Flags().Float64Var(&f.temperature, "temperature", 0.2, "LLM temperature (env: REALITYCHECK_LLM_TEMPERATURE)")
 	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-opus-4-6 / gpt-4o / anthropic/claude-sonnet-5.5 for openrouter / gemini-2.5-flash) (env: REALITYCHECK_LLM_MODEL)")
+	cmd.Flags().BoolVar(&f.promptCache, "prompt-cache", true, "ask providers that cache only marked prompts (Anthropic, directly or through OpenRouter) to cache the system prompt, spec, and plan, so a repair and a rerun within 5 minutes read them at a tenth of the price; a run that is not repeated pays 25% more for them (env: REALITYCHECK_PROMPT_CACHE)")
 	cmd.Flags().DurationVar(&f.timeout, "timeout", llm.DefaultTimeout, "limit on the run's model calls, retries included (e.g. 5m, 90s); 0 for none (env: REALITYCHECK_TIMEOUT)")
 	cmd.Flags().BoolVar(&f.offline, "offline", false, "skip API key pre-flight check; use when operating with an injected mock provider or cached data")
 	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
@@ -198,6 +200,7 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_CHANGED_ONLY        --changed-only (true/1/yes to enable)
 //	REALITYCHECK_BASELINE            --baseline
 //	REALITYCHECK_TIMEOUT             --timeout (a Go duration such as 5m)
+//	REALITYCHECK_PROMPT_CACHE        --prompt-cache (false/0/no to disable)
 func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr := func(flagName string, dst *string, envKey string) {
 		if !cmd.Flags().Changed(flagName) {
@@ -256,6 +259,7 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envBool("doc-comments", &f.docComments, "REALITYCHECK_DOC_COMMENTS")
 	envBool("no-cache", &f.noCache, "REALITYCHECK_NO_CACHE")
 	envBool("changed-only", &f.changedOnly, "REALITYCHECK_CHANGED_ONLY")
+	envBool("prompt-cache", &f.promptCache, "REALITYCHECK_PROMPT_CACHE")
 	if !cmd.Flags().Changed("ignore") {
 		if v := os.Getenv("REALITYCHECK_IGNORE"); v != "" {
 			f.ignore = strings.Split(v, ",")
@@ -422,6 +426,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		IncludeSource:    f.includeSource == "cited",
 		SourceRoot:       f.codeRoot,
 		Timeout:          f.timeout,
+		PromptCache:      f.promptCache,
 		Warnf: func(format string, args ...any) {
 			if f.verbose || f.debug {
 				fmt.Fprintf(os.Stderr, "warning: "+format+"\n", args...)

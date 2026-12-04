@@ -123,12 +123,13 @@ Flag	Description
 --phase <n|name>	Check one plan phase (§27)
 --since <git-ref>	Report drift and violations only for files changed since the ref (§27)
 --changed-only	Same as --since HEAD: only uncommitted changes (§27)
+--prompt-cache	Mark the system prompt, spec, and plan for providers that cache only marked prompts (default true; §18)
 --timeout <duration>	Limit on the run's model calls, retries included (default 10m; 0 for none; §18)
 --offline	Skip the API key pre-flight check (for an injected provider or cached data)
 --verbose	Execution tracing
 --debug	Dump redacted prompt
 
-Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value, or a negative --timeout, exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, --baseline, and --timeout also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE, REALITYCHECK_TIMEOUT). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number or a REALITYCHECK_TIMEOUT value that does not parse as a Go duration (such as 5m or 90s). Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
+Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value, or a negative --timeout, exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, --baseline, --timeout, and --prompt-cache also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE, REALITYCHECK_TIMEOUT, REALITYCHECK_PROMPT_CACHE). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number or a REALITYCHECK_TIMEOUT value that does not parse as a Go duration (such as 5m or 90s). Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
 
 ⸻
 
@@ -246,7 +247,7 @@ meta fields:
 	•	inventory_signatures_omitted — Go symbols were listed by name only to fit the inventory cap (§19); omitted when false.
 	•	inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted — part of the inventory was left out to fit the cap, and how many entries of each kind; omitted when false or 0.
 	•	cached — the result came from the result cache and no model call was made (§23); omitted when false.
-	•	usage — what the run’s model calls consumed: calls, retries (calls repeated after a transient failure, §18; omitted when 0, and not counted in calls), input_tokens (cached prompt tokens included), cache_read_tokens (the part of input_tokens the provider reports serving from its prompt cache: Anthropic cache_read_input_tokens, OpenAI and OpenRouter prompt_tokens_details.cached_tokens, Gemini cachedContentTokenCount; omitted when 0), output_tokens (hidden reasoning included), and cost_usd, the charge the provider reported, present only when every call reported one (OpenRouter does) and no retried attempt failed after the provider accepted it, since such an attempt may have been charged. Omitted on a cache hit, since no call was made. With --verbose, check prints the usage as one line to stderr (“usage: 2 calls (1 retried), 12,345 input tokens (8,192 from cache), 3,456 output tokens, $0.0123 reported cost”), or says no model call was made.
+	•	usage — what the run’s model calls consumed: calls, retries (calls repeated after a transient failure, §18; omitted when 0, and not counted in calls), input_tokens (cached prompt tokens included), cache_read_tokens (the part of input_tokens the provider reports serving from its prompt cache: Anthropic cache_read_input_tokens, OpenAI and OpenRouter prompt_tokens_details.cached_tokens, Gemini cachedContentTokenCount; omitted when 0), cache_write_tokens (the part written to the cache, as Anthropic cache_creation_input_tokens and OpenRouter prompt_tokens_details.cache_write_tokens report it; omitted when 0), output_tokens (hidden reasoning included), and cost_usd, the charge the provider reported, present only when every call reported one (OpenRouter does) and no retried attempt failed after the provider accepted it, since such an attempt may have been charged. Omitted on a cache hit, since no call was made. With --verbose, check prints the usage as one line to stderr (“usage: 2 calls (1 retried), 12,345 input tokens (8,192 from cache), 3,456 output tokens, $0.0123 reported cost”), or says no model call was made.
 	•	findings_verified, findings_withdrawn — CRITICAL findings checked against their cited source, and those withdrawn and removed (§28); omitted when 0.
 	•	inventory_docs_omitted — Go doc comments were left out to fit the inventory cap (§19); omitted when false.
 	•	findings_out_of_scope — drift findings and violations dropped because they cite no file changed since input.since (§27); omitted when 0.
@@ -435,6 +436,16 @@ Prompt Requirements
 	•	Anti-hallucination rules
 	•	Evidence citation requirement
 
+The system prompt holds the profile and the rules. The user prompt holds, in this order, the document legend, SPEC.md, and PLAN.md, which stay the same while the code changes, then what does change from run to run: the scope (§27), the code inventory, and the closing instruction. Keeping the stable part first lets providers reuse it from their prompt caches.
+
+Prompt caching
+
+With --prompt-cache (the default; REALITYCHECK_PROMPT_CACHE; CheckOptions.DisablePromptCache turns it off), the first call and the repair call ask providers that cache only marked prompts to cache the system prompt and the stable start of the user prompt:
+	•	anthropic: the system block and a first user text block holding the legend, spec, and plan carry cache_control {"type": "ephemeral"} (a 5-minute cache); the rest of the user prompt follows in a second block.
+	•	openrouter with an anthropic/ model: the system and user messages are sent as content parts carrying the same markers, and the request names a session_id, "realitycheck-" and a hash of the model and the cached text, so OpenRouter keeps reruns over changed code on the upstream that holds the cache. Other OpenRouter models get neither.
+	•	openai and google, and other OpenRouter models, cache a repeated prefix on their own and get no markers.
+The coverage follow-up and source verification have prompts of their own and are never marked, since a cache write that is never read costs more than an uncached prompt. A cache write costs Anthropic's 1.25× input price and a read 0.1×, so a run that is not repeated within 5 minutes pays a quarter more for the cached part, and a repair or rerun pays a tenth. Markers change neither the prompt text nor the result cache key (§23). Cached and written tokens are reported in meta.usage (§10).
+
 Output Rules
 	•	JSON only
 	•	Must conform to schema
@@ -546,6 +557,7 @@ Provider Tests
 	•	By default, source code is never sent to a model. The prompt holds the spec, the plan, and the code inventory: file paths, symbol names, Go declaration signatures and imports, the first sentence of exported Go doc comments (unless --doc-comments=false), test names, config file names, and dependency manifest text.
 	•	--include-source=cited is the only option that sends source: the declarations cited by CRITICAL findings, in one extra call (§28).
 	•	The result cache stores the model’s findings (descriptions, evidence paths and symbols), never source.
+	•	With prompt caching through OpenRouter (§18), the session_id sent is a hash of the model and prompt text; it names no file, path, or project.
 
 ⸻
 

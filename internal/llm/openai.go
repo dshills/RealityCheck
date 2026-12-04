@@ -2,12 +2,15 @@ package llm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 
 	openai "github.com/openai/openai-go"
@@ -70,8 +73,10 @@ func (p *openaiProvider) Complete(
 }
 
 // openaiParams builds the request parameters. A schema is sent as a strict
-// json_schema response format.
-func openaiParams(model string, req Request) (openai.ChatCompletionNewParams, error) {
+// json_schema response format. With markCache, a cache request is sent as
+// cache_control markers on content parts, as OpenRouter takes them for the
+// models that cache only marked prefixes.
+func openaiParams(model string, req Request, markCache bool) (openai.ChatCompletionNewParams, error) {
 	params := openai.ChatCompletionNewParams{
 		Model:               shared.ChatModel(model),
 		MaxCompletionTokens: openai.Int(int64(req.MaxTokens)),
@@ -80,6 +85,15 @@ func openaiParams(model string, req Request) (openai.ChatCompletionNewParams, er
 			openai.SystemMessage(req.System),
 			openai.UserMessage(req.User),
 		},
+	}
+	if markCache && req.Cache {
+		params.Messages = cacheMarkedMessages(req)
+		// OpenRouter keeps requests of one session on the same upstream,
+		// where the cache is; by default it groups them by their first
+		// messages, which include the inventory and so change whenever the
+		// code does. A session named by the cached prefix keeps reruns over
+		// changed code on the provider that holds it.
+		params.SetExtraFields(map[string]any{"session_id": cacheSession(model, req)})
 	}
 	if req.Schema != nil {
 		schema, err := req.Schema.JSON()
@@ -99,11 +113,52 @@ func openaiParams(model string, req Request) (openai.ChatCompletionNewParams, er
 	return params, nil
 }
 
+// cacheMarkedMessages is the system and user messages as content parts,
+// with cache_control on the system prompt and on the user prompt's cache
+// prefix.
+func cacheMarkedMessages(req Request) []openai.ChatCompletionMessageParamUnion {
+	marked := func(text string) openai.ChatCompletionContentPartTextParam {
+		part := openai.ChatCompletionContentPartTextParam{Text: text}
+		part.SetExtraFields(map[string]any{"cache_control": map[string]any{"type": "ephemeral"}})
+		return part
+	}
+	user := []openai.ChatCompletionContentPartUnionParam{openai.TextContentPart(req.User)}
+	if req.CachePrefix > 0 && req.CachePrefix <= len(req.User) {
+		prefix := marked(req.User[:req.CachePrefix])
+		user = []openai.ChatCompletionContentPartUnionParam{{OfText: &prefix}}
+		if rest := req.User[req.CachePrefix:]; rest != "" {
+			user = append(user, openai.TextContentPart(rest))
+		}
+	}
+	return []openai.ChatCompletionMessageParamUnion{
+		openai.SystemMessage([]openai.ChatCompletionContentPartTextParam{marked(req.System)}),
+		openai.UserMessage(user),
+	}
+}
+
+// cacheSession names the prompt-cache session of a request: a hash of the
+// model and the cached part of the prompt, so it identifies no project.
+func cacheSession(model string, req Request) string {
+	prefix := ""
+	if req.CachePrefix > 0 && req.CachePrefix <= len(req.User) {
+		prefix = req.User[:req.CachePrefix]
+	}
+	sum := sha256.Sum256([]byte(model + "\x00" + req.System + "\x00" + prefix))
+	return "realitycheck-" + hex.EncodeToString(sum[:8])
+}
+
+// marksCache reports whether requests should carry cache_control markers:
+// through OpenRouter to Anthropic models, which cache only a marked prefix.
+// OpenAI, Gemini, and most others cache a repeated prefix on their own.
+func (p *openaiProvider) marksCache() bool {
+	return p.name == "openrouter" && strings.HasPrefix(p.model, "anthropic/")
+}
+
 // Generate sends one chat completion request. Reasoning models accept only
 // the default temperature; when the API rejects it, the request is retried
 // once without one.
 func (p *openaiProvider) Generate(ctx context.Context, req Request) (Response, error) {
-	params, err := openaiParams(p.model, req)
+	params, err := openaiParams(p.model, req, p.marksCache())
 	if err != nil {
 		return Response{}, err
 	}
@@ -161,6 +216,7 @@ func openaiResponse(name string, resp *openai.ChatCompletion) (Response, error) 
 		CacheReadTokens: resp.Usage.PromptTokensDetails.CachedTokens,
 	}
 	usage.CostUSD, usage.CostKnown = reportedCost(resp.RawJSON())
+	usage.CacheWriteTokens = reportedCacheWrites(resp.RawJSON())
 	return Response{Text: choice.Message.Content, Truncated: truncated, Usage: usage}, nil
 }
 
@@ -204,6 +260,22 @@ func (e *modelError) transient() bool {
 		return err == nil && (n == http.StatusRequestTimeout || n == http.StatusTooManyRequests || n >= 500)
 	}
 	return false
+}
+
+// reportedCacheWrites reads usage.prompt_tokens_details.cache_write_tokens,
+// which OpenRouter reports for providers that charge for cache writes.
+func reportedCacheWrites(raw string) int64 {
+	var body struct {
+		Usage struct {
+			PromptTokensDetails struct {
+				CacheWriteTokens int64 `json:"cache_write_tokens"`
+			} `json:"prompt_tokens_details"`
+		} `json:"usage"`
+	}
+	if raw == "" || json.Unmarshal([]byte(raw), &body) != nil {
+		return 0
+	}
+	return body.Usage.PromptTokensDetails.CacheWriteTokens
 }
 
 // inBandError reports an error carried in a 200 response. OpenRouter does

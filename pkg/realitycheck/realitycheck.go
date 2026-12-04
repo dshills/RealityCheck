@@ -144,6 +144,11 @@ type CheckOptions struct {
 	// wrapping ErrTimeout. Zero means no limit beyond ctx; DefaultCheckOptions
 	// sets the CLI default. Negative is an input error.
 	Timeout time.Duration
+	// DisablePromptCache stops asking providers that cache only marked
+	// prompts (Anthropic, directly or through OpenRouter) to cache the
+	// system prompt, spec, and plan, like the CLI's --prompt-cache=false.
+	// The zero value keeps prompt caching on, matching the CLI default.
+	DisablePromptCache bool
 }
 
 // ErrTimeout is wrapped by the error Check returns when CheckOptions.Timeout
@@ -259,6 +264,7 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		Scope:            scope,
 		SourceRoot:       codeRoot,
 		Timeout:          opts.Timeout,
+		PromptCache:      !opts.DisablePromptCache,
 	}
 	if opts.Timeout < 0 {
 		return nil, appError(ErrorInput, fmt.Errorf("timeout must not be negative, got %s", opts.Timeout))
