@@ -435,7 +435,7 @@ Orchestration sequence:
   14. Filter findings by --severity-threshold (remove findings below threshold from output only; do not affect scoring)
   15. Assemble final schema.Report (merge PartialReport + computed fields)
   16. Render via internal/render (JSON, agent, or markdown per --format); exit 1 if rendering fails
-  17. Write output: if --out is set, write to a temp file in the same directory then atomically rename to the target path; otherwise write to stdout. Exit 1 if writing fails.
+  17. Write output: if --out is set and names a regular file (or nothing yet), write to a temp file in the same directory then atomically rename to the target path; a symbolic link is followed so the link survives. A descriptor path (/dev/stdout, /dev/fd/N) is written through the descriptor, and any other non-regular file (/dev/null, a named pipe) is written in place. Without --out, write to stdout. Exit 1 if writing fails.
   18. Print the summary line to stderr (Step 24)
   19. Determine exit code: if --fail-on is set and VerdictOrdinal(actual) >= VerdictOrdinal(threshold), exit 2; otherwise exit 0
 

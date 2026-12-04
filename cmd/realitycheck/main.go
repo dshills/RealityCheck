@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -570,7 +571,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 
 	// Step 16: Write output.
 	if f.out != "" {
-		if writeErr := atomicWrite(f.out, output); writeErr != nil {
+		if writeErr := writeOutput(f.out, output); writeErr != nil {
 			return &exitError{exitCodeGeneral, fmt.Sprintf("error: write output: %v", writeErr)}
 		}
 	} else {
@@ -618,6 +619,141 @@ func absPath(p string) string {
 		return a
 	}
 	return p
+}
+
+// writeOutput writes the report to --out. A regular file (new or existing)
+// is replaced atomically; a symbolic link, even a dangling one, has its
+// target written, so the link survives. A process's own descriptor
+// (/dev/stdout, /dev/fd/N, /proc/self/fd/N) is written through, as the shell
+// opened it, even when it is redirected to a regular file. Anything else,
+// such as /dev/null or a named pipe, is written directly: a temp file cannot
+// be created beside it, and renaming over it would replace the device or
+// pipe with a file.
+func writeOutput(path string, data []byte) error {
+	target, err := resolveLinks(path)
+	if err != nil {
+		return err
+	}
+	if fd, ok := descriptor(target); ok {
+		return writeDescriptor(fd, target, data)
+	}
+	info, err := os.Stat(target)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return atomicWrite(target, data)
+	case err != nil:
+		return err
+	case info.IsDir():
+		return fmt.Errorf("%s is a directory", path)
+	case !info.Mode().IsRegular():
+		return writeDirect(target, os.O_WRONLY, data)
+	}
+	return atomicWrite(target, data)
+}
+
+// resolveLinks follows symbolic links at the end of path, including one whose
+// target does not exist yet, and stops at a descriptor path, which the OS
+// resolves itself. At each step the directory part is resolved by the
+// filesystem before the path is classified or a relative link target is
+// applied to it, so "dir/../x" is not taken for "x" when dir is a link, and
+// a link to /dev/fd is seen to hold descriptors.
+func resolveLinks(path string) (string, error) {
+	p := path
+	for range 41 { // 40 links followed, as Linux allows, and their target checked
+		dir, base := splitRaw(p)
+		if base == "" || base == "." || base == ".." {
+			// Joining would clean it away, along with the requirement
+			// that what precedes it be a directory.
+			return "", fmt.Errorf("%s names a directory, not a file", path)
+		}
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(real, base)
+		if _, ok := descriptor(p); ok {
+			return p, nil
+		}
+		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && fi.Mode()&fs.ModeSymlink == 0) {
+			return p, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		dest, err := os.Readlink(p)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(dest) {
+			dest = real + string(filepath.Separator) + dest
+		}
+		p = dest
+	}
+	return "", fmt.Errorf("%s: too many levels of symbolic links", path)
+}
+
+// splitRaw splits path at its last separator without cleaning it; the
+// directory is "." when there is none.
+func splitRaw(path string) (dir, base string) {
+	i := strings.LastIndexFunc(path, func(r rune) bool { return r < 128 && os.IsPathSeparator(uint8(r)) })
+	switch {
+	case i < 0:
+		return ".", path
+	case i == len(filepath.VolumeName(path)): // the root, "/" or `C:\`
+		return path[:i+1], path[i+1:]
+	}
+	return path[:i], path[i+1:]
+}
+
+// descriptor reports whether path, whose directory is already resolved,
+// names one of this process's open file descriptors, and which.
+func descriptor(path string) (int, bool) {
+	switch p := filepath.ToSlash(path); p {
+	case "/dev/stdout":
+		return 1, true
+	case "/dev/stderr":
+		return 2, true
+	default:
+		// Linux resolves /dev/fd through /proc/self to /proc/<pid>/fd.
+		for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/proc/" + strconv.Itoa(os.Getpid()) + "/fd/"} {
+			if n, ok := strings.CutPrefix(p, dir); ok {
+				if fd, err := strconv.Atoi(n); err == nil && fd >= 0 && strconv.Itoa(fd) == n {
+					return fd, true
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// writeDescriptor writes to an open descriptor through the descriptor itself
+// (standard output and error through the process's own files, another
+// through a duplicate where the platform allows), so the offset and append
+// mode it was opened with are kept and shared with whoever opened it.
+func writeDescriptor(fd int, path string, data []byte) error {
+	switch fd {
+	case 1:
+		_, err := os.Stdout.Write(data)
+		return err
+	case 2:
+		_, err := os.Stderr.Write(data)
+		return err
+	}
+	return writeInheritedFD(fd, path, data)
+}
+
+// writeDirect writes data to path in place, without a temp file.
+func writeDirect(path string, flag int, data []byte) error {
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close() // the write error is the one to report
+		return err
+	}
+	return f.Close()
 }
 
 // atomicWrite writes data to path via a temp file in the same directory, then renames.
