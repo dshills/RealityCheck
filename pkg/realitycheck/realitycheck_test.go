@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dshills/realitycheck/internal/llm"
 )
@@ -53,6 +54,32 @@ func TestDefaultCheckOptions_MatchesCLI(t *testing.T) {
 	if got := DefaultCheckOptions().MaxTokens; got != llm.DefaultMaxTokens {
 		t.Errorf("MaxTokens = %d, want %d", got, llm.DefaultMaxTokens)
 	}
+	if got := DefaultCheckOptions().Timeout; got != llm.DefaultTimeout {
+		t.Errorf("Timeout = %s, want %s", got, llm.DefaultTimeout)
+	}
+}
+
+func TestCheck_Timeout(t *testing.T) {
+	orig := llm.NewProvider
+	llm.NewProvider = func(string, string) (llm.Provider, error) { return hanging{}, nil }
+	t.Cleanup(func() { llm.NewProvider = orig })
+	opts := baseOptions(t)
+	opts.Timeout = 30 * time.Millisecond
+	_, err := Check(context.Background(), opts)
+	if !isKind(err, ErrorProvider) || !errors.Is(err, ErrTimeout) {
+		t.Errorf("err = %v, want a provider error wrapping ErrTimeout", err)
+	}
+	opts.Timeout = -1
+	if _, err := Check(context.Background(), opts); !isKind(err, ErrorInput) {
+		t.Errorf("negative timeout: %v", err)
+	}
+}
+
+type hanging struct{}
+
+func (hanging) Complete(ctx context.Context, _, _ string, _ int, _ float64) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
 }
 
 func TestCheck_DefaultsAndStructuredOutput(t *testing.T) {

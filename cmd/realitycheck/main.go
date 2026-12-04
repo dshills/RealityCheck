@@ -99,6 +99,7 @@ type checkFlags struct {
 	phase             string
 	since             string
 	changedOnly       bool
+	timeout           time.Duration
 	// cacheDir is where results are cached; empty disables the cache. The
 	// command sets it from --no-cache and the environment, so a checkFlags
 	// built directly (as in tests) never touches the user's cache.
@@ -155,6 +156,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().IntVar(&f.maxTokens, "max-tokens", llm.DefaultMaxTokens, "maximum tokens for LLM response (env: REALITYCHECK_LLM_MAX_TOKENS)")
 	cmd.Flags().Float64Var(&f.temperature, "temperature", 0.2, "LLM temperature (env: REALITYCHECK_LLM_TEMPERATURE)")
 	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-opus-4-6 / gpt-4o / anthropic/claude-sonnet-5.5 for openrouter / gemini-2.5-flash) (env: REALITYCHECK_LLM_MODEL)")
+	cmd.Flags().DurationVar(&f.timeout, "timeout", llm.DefaultTimeout, "limit on the run's model calls, retries included (e.g. 5m, 90s); 0 for none (env: REALITYCHECK_TIMEOUT)")
 	cmd.Flags().BoolVar(&f.offline, "offline", false, "skip API key pre-flight check; use when operating with an injected mock provider or cached data")
 	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
 	cmd.Flags().StringSliceVar(&f.ignore, "ignore", nil, "glob of paths to leave out of the code inventory; repeatable or comma-separated. Without \"/\" it matches any directory or file name (\"generated\", \"*.pb.go\"); with \"/\" it matches a path from the code root (\"internal/gen\") (env: REALITYCHECK_IGNORE)")
@@ -195,6 +197,7 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_SINCE               --since
 //	REALITYCHECK_CHANGED_ONLY        --changed-only (true/1/yes to enable)
 //	REALITYCHECK_BASELINE            --baseline
+//	REALITYCHECK_TIMEOUT             --timeout (a Go duration such as 5m)
 func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr := func(flagName string, dst *string, envKey string) {
 		if !cmd.Flags().Changed(flagName) {
@@ -218,6 +221,13 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 		if v := os.Getenv("REALITYCHECK_LLM_TEMPERATURE"); v != "" {
 			if t, err := strconv.ParseFloat(v, 64); err == nil {
 				f.temperature = t
+			}
+		}
+	}
+	if !cmd.Flags().Changed("timeout") {
+		if v := os.Getenv("REALITYCHECK_TIMEOUT"); v != "" {
+			if d, err := time.ParseDuration(v); err == nil {
+				f.timeout = d
 			}
 		}
 	}
@@ -304,6 +314,9 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		f.includeSource = "cited"
 	default:
 		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --include-source value %q is not valid (none or cited)", f.includeSource)}
+	}
+	if f.timeout < 0 {
+		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --timeout must not be negative, got %s", f.timeout)}
 	}
 	if f.changedOnly {
 		if f.since != "" {
@@ -408,6 +421,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		Scope:            scope,
 		IncludeSource:    f.includeSource == "cited",
 		SourceRoot:       f.codeRoot,
+		Timeout:          f.timeout,
 		Warnf: func(format string, args ...any) {
 			if f.verbose || f.debug {
 				fmt.Fprintf(os.Stderr, "warning: "+format+"\n", args...)
@@ -429,6 +443,9 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	if err != nil {
 		if errors.Is(err, llm.ErrInvalidModelOutput) {
 			return &exitError{exitCodeBadOutput, fmt.Sprintf("error: %v", err)}
+		}
+		if errors.Is(err, llm.ErrTimeout) {
+			return &exitError{exitCodeAPIError, fmt.Sprintf("error: model calls did not finish within --timeout %s; raise it, or pass 0 for no limit", f.timeout)}
 		}
 		if errors.Is(err, llm.ErrResponseTruncated) {
 			return &exitError{exitCodeAPIError, fmt.Sprintf("error: %v; raise --max-tokens (currently %d)", err, f.maxTokens)}

@@ -276,6 +276,16 @@ later violation. `baseline add --all` replaces `--write-baseline`.
 
 ### 15. Resilient provider calls
 **Speed**
+**Status: done.** It turned out the Anthropic and OpenAI SDKs already
+retried HTTP 429/5xx and connection errors twice, but Gemini's did not
+retry at all, nothing retried errors that arrive after a 200 (Anthropic
+mid-stream `overloaded_error`, OpenRouter in-band errors), retries were
+silent, and no call had any time limit. The SDK retries are now off and one
+policy covers every provider: 3 attempts, 2 s then 4 s with jitter, honoring
+`Retry-After`, warned under `--verbose` and counted in `meta.usage.retries`.
+`--timeout` bounds the run's model calls together. Its default is 10m, not
+120 s: eval calls took up to about 3 minutes on small inputs, and a large
+report from a reasoning model takes longer.
 - Bounded retry with backoff on 429/5xx/connection reset (3 attempts), and a
   `--timeout` (default ~120 s). Agents today get exit 4 on any transient error
   and either give up or re-run the full 44 s call.

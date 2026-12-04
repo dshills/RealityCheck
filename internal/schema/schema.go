@@ -226,7 +226,10 @@ type Meta struct {
 // hidden reasoning. CostUSD is the charge the provider reported (OpenRouter
 // does), omitted unless every call reported one.
 type Usage struct {
-	Calls        int      `json:"calls"`
+	Calls int `json:"calls"`
+	// Retries counts calls repeated after a transient failure (a rate
+	// limit, a server error, a dropped connection); Calls does not.
+	Retries      int      `json:"retries,omitempty"`
 	InputTokens  int64    `json:"input_tokens"`
 	OutputTokens int64    `json:"output_tokens"`
 	CostUSD      *float64 `json:"cost_usd,omitempty"`

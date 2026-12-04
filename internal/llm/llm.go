@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -78,11 +79,14 @@ type Usage struct {
 	CostKnown bool
 }
 
-// meter wraps a provider and totals the usage of every call made through
-// it: the first call, a repair, and a coverage follow-up alike.
+// meter wraps a provider, repeats calls that fail transiently
+// (callWithRetry), and totals the usage of every call made through it: the
+// first call, a repair, and a coverage follow-up alike.
 type meter struct {
 	p           Provider
+	warnf       func(string, ...any)
 	calls       int
+	retries     int
 	in, out     int64
 	cost        float64
 	costUnknown bool
@@ -94,8 +98,18 @@ func (m *meter) Complete(ctx context.Context, system, user string, maxTokens int
 }
 
 func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
-	resp, err := generate(ctx, m.p, req)
+	warnf := m.warnf
+	if warnf == nil {
+		warnf = func(string, ...any) {}
+	}
+	resp, retries, maybeCharged, err := callWithRetry(ctx, warnf, func() (Response, error) { return generate(ctx, m.p, req) })
 	m.calls++
+	m.retries += retries
+	if maybeCharged {
+		// An attempt that failed after the provider accepted it may have
+		// been charged, at a cost no one reported.
+		m.costUnknown = true
+	}
 	if err != nil {
 		// A failed call may still have been charged, and its tokens are
 		// unknown, so the run's total cost is unknown too.
@@ -114,7 +128,7 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 
 // usage reports the totals; the cost only when every call reported one.
 func (m *meter) usage() *schema.Usage {
-	u := &schema.Usage{Calls: m.calls, InputTokens: m.in, OutputTokens: m.out}
+	u := &schema.Usage{Calls: m.calls, Retries: m.retries, InputTokens: m.in, OutputTokens: m.out}
 	if m.calls > 0 && !m.costUnknown {
 		cost := m.cost
 		u.CostUSD = &cost
@@ -165,6 +179,11 @@ type Options struct {
 	// drops the findings the model withdraws (--include-source=cited).
 	IncludeSource bool
 	SourceRoot    string
+	// Timeout, if positive, bounds the run's model calls, retries
+	// included. When it runs out, the first call fails with ErrTimeout, and
+	// a coverage follow-up or source verification is skipped as if it had
+	// failed. Zero: no limit beyond ctx.
+	Timeout time.Duration
 	// Cache, if set, stores complete results and returns them, marked
 	// Meta.Cached, for runs whose prompts, options, code index, and tool
 	// build are unchanged. It may be nil.
@@ -264,8 +283,16 @@ func Analyze(
 		}
 	}
 
-	m := &meter{}
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, opts.Timeout, ErrTimeout)
+		defer cancel()
+	}
+	m := &meter{warnf: opts.warnf}
 	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, inventory, m)
+	if err != nil && errors.Is(context.Cause(ctx), ErrTimeout) {
+		return nil, fmt.Errorf("%w (%s): %w", ErrTimeout, opts.Timeout, err)
+	}
 	verified := true
 	if err == nil && opts.IncludeSource {
 		report.Meta.FindingsVerified, report.Meta.FindingsWithdrawn, verified = verifyCritical(ctx, m, report, specItems, index, opts)
@@ -1212,7 +1239,8 @@ func newAnthropicProvider(model string) (Provider, error) {
 	if apiKey == "" {
 		return nil, fmt.Errorf("llm: ANTHROPIC_API_KEY environment variable not set")
 	}
-	client := anthropic.NewClient(option.WithAPIKey(apiKey))
+	// Retries are made by callWithRetry, for every provider alike.
+	client := anthropic.NewClient(option.WithAPIKey(apiKey), option.WithMaxRetries(0))
 	return &anthropicProvider{client: client, model: model}, nil
 }
 

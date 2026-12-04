@@ -700,6 +700,16 @@ Identify findings across runs, let users accept findings, and report what change
 
 Done when: unit tests cover fingerprint normalization, suppression by kind and location, baseline round trips and malformed files, the delta across runs (a kind flip and changed evidence persist, a fixed finding resolves, another phase is a separate check), and scope and baseline handling of previous findings; render tests cover every format; an integration test runs check twice, accepts a finding with baseline add by prefix, shows it left out, and shows that missing and malformed baselines exit 3; a library test shows both options are opt-in.
 
+Step 30: Retries and timeout
+
+Make provider calls resilient and bounded (SPEC §18 "Request retries" and "Timeout").
+- internal/llm/retry.go: transient(ctx, err) classifies failures (HTTP status and headers from the Anthropic, OpenAI, and Gemini error types; OpenRouter's in-flight budget 402; modelError for errors in a 200 response; Anthropic stream error events; connection and network errors) and never retries once ctx is done; retryAfter reads Retry-After-Ms and Retry-After; backoff doubles from 2 s with jitter, at least Retry-After, at most 60 s; callWithRetry makes up to 3 attempts and does not start a wait that would end after ctx's deadline
+- meter.Generate calls through callWithRetry, counts retries into Meta.Usage.Retries, and marks the cost unknown when a retried attempt failed after the provider accepted it; SDK retries are off (WithMaxRetries(0))
+- Options.Timeout: Analyze wraps ctx with a deadline whose cause is ErrTimeout and reports ErrTimeout when the first call or repair outruns it
+- CLI --timeout (default 10m, REALITYCHECK_TIMEOUT; exit 4 with a hint when it runs out, 3 when negative); library CheckOptions.Timeout (DefaultCheckOptions: 10m); the eval passes its --timeout through
+
+Done when: tests drive real provider clients against a scripted server through 429 with Retry-After, repeated 503, a final 400, x-should-retry: false, OpenRouter's budget 402 and an ordinary 402, in-band 502 and client errors, a dropped connection, Anthropic 529, and an Anthropic mid-stream overload, checking request counts, retry counts, warnings, and cost reporting; classification covers Gemini errors and cancellation; a wait past the deadline is not started; and Analyze, the CLI, and the library report the timeout as such.
+
 ⸻
 
 Implementation Constraints (from SPEC)

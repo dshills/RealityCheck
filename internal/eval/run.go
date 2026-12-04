@@ -25,7 +25,7 @@ type Config struct {
 	Models    []string
 	Runs      int
 	Parallel  int
-	Timeout   time.Duration // per check
+	Timeout   time.Duration // per check attempt; 0 for none
 	MaxTokens int
 	// IncludeSource is passed to CheckOptions.IncludeSource ("cited" or "").
 	IncludeSource string
@@ -184,11 +184,7 @@ func runOne(ctx context.Context, cfg Config, j job) (Result, error) {
 		opts.MaxTokens = cfg.MaxTokens
 	}
 	opts.IncludeSource = cfg.IncludeSource
-	if cfg.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
-		defer cancel()
-	}
+	opts.Timeout = cfg.Timeout // per attempt below; 0 for none
 	start := time.Now()
 	res, err := cfg.Check(ctx, opts)
 	// OpenRouter refuses a request whose worst-case cost would exceed the

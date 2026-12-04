@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"sync/atomic"
 
 	openai "github.com/openai/openai-go"
@@ -53,7 +54,8 @@ func newOpenAICompatible(name, keyEnv, model string, opts ...option.RequestOptio
 	if apiKey == "" {
 		return nil, fmt.Errorf("llm: %s environment variable not set", keyEnv)
 	}
-	client := openai.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey)}, opts...)...)
+	// Retries are made by callWithRetry, for every provider alike.
+	client := openai.NewClient(append([]option.RequestOption{option.WithAPIKey(apiKey), option.WithMaxRetries(0)}, opts...)...)
 	return &openaiProvider{client: client, model: model, name: name}, nil
 }
 
@@ -172,6 +174,34 @@ func reportedCost(raw string) (float64, bool) {
 	return *body.Usage.Cost, true
 }
 
+// modelError is an error carried in a 200 response.
+type modelError struct {
+	code    any // a number, a string, or nil
+	message string
+}
+
+func (e *modelError) Error() string {
+	if e.code != nil {
+		return fmt.Sprintf("model error (code %v): %s", e.code, e.message)
+	}
+	return "model error: " + e.message
+}
+
+// transient reports whether the call is worth repeating: a server-side or
+// rate-limit code, or a generation that failed without saying why.
+func (e *modelError) transient() bool {
+	switch c := e.code.(type) {
+	case nil:
+		return true
+	case float64:
+		return c == http.StatusRequestTimeout || c == http.StatusTooManyRequests || c >= 500
+	case string:
+		n, err := strconv.Atoi(c)
+		return err == nil && (n == http.StatusRequestTimeout || n == http.StatusTooManyRequests || n >= 500)
+	}
+	return false
+}
+
 // inBandError reports an error carried in a 200 response. OpenRouter does
 // this when generation fails after the request was accepted: a top-level
 // "error", or a choice with finish_reason "error" and its own "error". The
@@ -194,22 +224,16 @@ func inBandError(raw string) error {
 	if json.Unmarshal([]byte(raw), &body) != nil {
 		return nil // the SDK already decoded it; nothing more to learn
 	}
-	describe := func(e *apiError) error {
-		if e.Code != nil {
-			return fmt.Errorf("model error (code %v): %s", e.Code, e.Message)
-		}
-		return fmt.Errorf("model error: %s", e.Message)
-	}
 	if body.Error != nil {
-		return describe(body.Error)
+		return &modelError{body.Error.Code, body.Error.Message}
 	}
 	if len(body.Choices) > 0 {
 		c := body.Choices[0]
 		if c.Error != nil {
-			return describe(c.Error)
+			return &modelError{c.Error.Code, c.Error.Message}
 		}
 		if c.FinishReason == "error" {
-			return fmt.Errorf("model error: generation failed (finish_reason \"error\")")
+			return &modelError{nil, `generation failed (finish_reason "error")`}
 		}
 	}
 	return nil

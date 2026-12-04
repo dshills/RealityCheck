@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dshills/realitycheck/internal/findings"
 	"github.com/dshills/realitycheck/internal/llm"
@@ -922,5 +923,41 @@ func TestBaselineLookup(t *testing.T) {
 	}
 	if newest[1].ID != "DRIFT-002" || newest[3].ID != "VIOLATION-001" {
 		t.Error("lookup must not modify the run")
+	}
+}
+
+// hangingProvider answers only when the context ends.
+type hangingProvider struct{}
+
+func (hangingProvider) Complete(ctx context.Context, _, _ string, _ int, _ float64) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestIntegration_Timeout(t *testing.T) {
+	clearRealityCheckEnv(t)
+	orig := llm.NewProvider
+	llm.NewProvider = func(string, string) (llm.Provider, error) { return hangingProvider{}, nil }
+	t.Cleanup(func() { llm.NewProvider = orig })
+
+	f := baseFlags(t, "aligned")
+	f.timeout = 50 * time.Millisecond
+	err := runCheck(context.Background(), f)
+	if exitCode(err) != exitCodeAPIError || !strings.Contains(err.Error(), "did not finish within --timeout 50ms") {
+		t.Errorf("timeout: exit %d, %v", exitCode(err), err)
+	}
+
+	f.timeout = -time.Second
+	if code := exitCode(runCheck(context.Background(), f)); code != exitCodeBadInput {
+		t.Errorf("negative --timeout: exit %d, want %d", code, exitCodeBadInput)
+	}
+
+	// The environment sets it when the flag is not given.
+	t.Setenv("REALITYCHECK_TIMEOUT", "40ms")
+	cmd := newCheckCmd()
+	cmd.SetArgs([]string{"--spec", "../../testdata/aligned/SPEC.md", "--plan", "../../testdata/aligned/PLAN.md",
+		"--code-root", "../../testdata/aligned", "--offline", "--no-cache", "--out", tempOut(t)})
+	if err := cmd.Execute(); !strings.Contains(fmt.Sprint(err), "--timeout 40ms") {
+		t.Errorf("REALITYCHECK_TIMEOUT: %v", err)
 	}
 }

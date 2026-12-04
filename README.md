@@ -83,6 +83,7 @@ realitycheck check [path] [flags]
 --include-tests=false      Leave test files and test functions out of the code inventory
 --doc-comments=false       Leave Go doc comments out of the code inventory (names and signatures only)
 --include-source=cited     Verify CRITICAL findings against the source they cite (sends source; see below)
+--timeout <duration>       Limit on the run's model calls, retries included (default: 10m; 0 for none)
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
 --baseline <file|none>     Accepted findings to leave out (default: .realitycheck-baseline.json in the code root)
@@ -342,6 +343,23 @@ often it raises false alarms on the matching code. See
 [eval/README.md](eval/README.md) for how to run it and for a comparison of
 OpenRouter models.
 
+### Retries and timeout
+
+A provider call that fails transiently is made again, up to 3 times in all,
+after about 2 s and then 4 s, or as long as the provider's `Retry-After`
+asks, up to a minute (a longer one fails the call at once):
+HTTP 408/409/429/5xx, OpenRouter's in-flight budget refusal and errors it
+returns inside a 200 response, Anthropic overload errors that arrive
+mid-stream, and dropped connections. Other errors fail at once. One policy
+covers every provider; the SDKs' own retries are off so attempts do not
+multiply. `--verbose` prints each retry, and `meta.usage.retries` counts them.
+
+`--timeout` (default `10m`, `REALITYCHECK_TIMEOUT`) bounds all of a run's
+model calls together, retries included, so an agent is never left waiting on
+a hung connection. When it runs out the run exits 4; no retry wait is
+started that would end after it. The library's `CheckOptions.Timeout` is the
+same (`DefaultCheckOptions` sets 10m; zero means no limit).
+
 ### Exit codes
 
 | Code | Meaning |
@@ -349,7 +367,7 @@ OpenRouter models.
 | `0` | Success |
 | `2` | `--fail-on` threshold met |
 | `3` | Input error (missing flags, file not found) |
-| `4` | LLM / provider error, or a response cut off at `--max-tokens` before it carried complete findings (the message says to raise `--max-tokens`) |
+| `4` | LLM / provider error after retries, model calls that outran `--timeout`, or a response cut off at `--max-tokens` before it carried complete findings (each message says what to raise) |
 | `5` | LLM produced unrecoverable invalid output |
 
 ### JSON output (excerpt)

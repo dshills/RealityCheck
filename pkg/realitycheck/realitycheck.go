@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dshills/realitycheck/internal/cache"
 	"github.com/dshills/realitycheck/internal/codeindex"
@@ -138,7 +139,16 @@ type CheckOptions struct {
 	// remembers nothing and reports no delta. The CLI uses "history" under
 	// DefaultCacheDir. A history that cannot be written does not fail Check.
 	HistoryDir string
+	// Timeout bounds the run's model calls, retries included, like the
+	// CLI's --timeout; when it runs out Check fails with ErrorProvider
+	// wrapping ErrTimeout. Zero means no limit beyond ctx; DefaultCheckOptions
+	// sets the CLI default. Negative is an input error.
+	Timeout time.Duration
 }
+
+// ErrTimeout is wrapped by the error Check returns when CheckOptions.Timeout
+// runs out.
+var ErrTimeout = llm.ErrTimeout
 
 // DefaultCacheDir is the CLI's cache directory: $XDG_CACHE_HOME/realitycheck,
 // or realitycheck under the platform's user cache directory.
@@ -160,6 +170,7 @@ func DefaultCheckOptions() CheckOptions {
 		Provider:    "anthropic",
 		MaxTokens:   llm.DefaultMaxTokens,
 		Temperature: 0.2,
+		Timeout:     llm.DefaultTimeout,
 	}
 }
 
@@ -247,6 +258,10 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		StructuredOutput: !opts.DisableStructuredOutput,
 		Scope:            scope,
 		SourceRoot:       codeRoot,
+		Timeout:          opts.Timeout,
+	}
+	if opts.Timeout < 0 {
+		return nil, appError(ErrorInput, fmt.Errorf("timeout must not be negative, got %s", opts.Timeout))
 	}
 	switch strings.ToLower(opts.IncludeSource) {
 	case "", "none":
