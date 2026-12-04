@@ -241,3 +241,93 @@ func TestRetry_CancelDuringWaitKeepsBothErrors(t *testing.T) {
 		t.Errorf("err = %v, want the provider error and the cancellation", err)
 	}
 }
+
+func TestRateLimitReset(t *testing.T) {
+	in := func(d time.Duration) int64 { return time.Now().Add(d).UnixMilli() }
+	body := func(ms int64) string {
+		return fmt.Sprintf(`{"message":"Rate limit exceeded","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"20","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"%d"}}}`, ms)
+	}
+	near := func(got, want time.Duration) bool { return got > want-time.Second && got <= want }
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		body   string
+		want   time.Duration // 0: none; otherwise an upper bound within a second
+	}{
+		{name: "error object from the SDK", body: body(in(10 * time.Second)), want: 10*time.Second + resetPad},
+		{name: "whole response body", body: `{"error":` + body(in(10*time.Second)) + `}`, want: 10*time.Second + resetPad},
+		{name: "number, not string", body: fmt.Sprintf(`{"metadata":{"headers":{"x-ratelimit-reset":%d}}}`, in(5*time.Second)), want: 5*time.Second + resetPad},
+		{name: "response header", header: http.Header{"X-Ratelimit-Reset": {fmt.Sprint(in(8 * time.Second))}}, want: 8*time.Second + resetPad},
+		{name: "seconds since the epoch", body: fmt.Sprintf(`{"metadata":{"headers":{"X-RateLimit-Reset":"%d"}}}`, time.Now().Add(20*time.Second).Unix()), want: 20*time.Second + resetPad},
+		{name: "the pad stops at the cap", body: body(in(maxRetryWait - 200*time.Millisecond)), want: maxRetryWait},
+		{name: "past", body: body(in(-5 * time.Second))},
+		{name: "small number is ambiguous", body: `{"metadata":{"headers":{"X-RateLimit-Reset":"30"}}}`},
+		{name: "not a number", body: `{"metadata":{"headers":{"X-RateLimit-Reset":"soon"}}}`},
+		{name: "no metadata", body: `{"message":"slow down"}`},
+		{name: "not JSON", body: `<html>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.header
+			if h == nil {
+				h = http.Header{}
+			}
+			got := rateLimitReset(h, tc.body)
+			if tc.want == 0 {
+				if got != 0 {
+					t.Errorf("got %s, want 0", got)
+				}
+				return
+			}
+			if !near(got, tc.want) {
+				t.Errorf("got %s, want about %s", got, tc.want)
+			}
+		})
+	}
+	if got := rateLimitReset(http.Header{}, body(in(2*maxRetryWait))); got <= maxRetryWait {
+		t.Errorf("a reset beyond the cap must be reported as is so the call gives up, got %s", got)
+	}
+}
+
+func TestRetry_OpenRouterRateLimitResetInBody(t *testing.T) {
+	var waits []time.Duration
+	orig := sleep
+	sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	t.Cleanup(func() { sleep = orig })
+	limited := func(d time.Duration) step {
+		return step{status: 429, body: fmt.Sprintf(`{"error":{"message":"Rate limit exceeded: new-account-rpm","code":429,"metadata":{"headers":{"X-RateLimit-Limit":"20","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"%d"},"limit_source":"openrouter_new_account"}}}`, time.Now().Add(d).UnixMilli())}
+	}
+
+	url, count := scriptedServer(t, limited(30*time.Second), step{status: 200, body: openRouterCost})
+	m := &meter{p: openRouterAt(t, url), warnf: func(string, ...any) {}}
+	if _, err := m.Generate(context.Background(), Request{System: "s", User: "u", MaxTokens: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 2 || len(waits) != 1 {
+		t.Fatalf("requests %d, waits %v", count(), waits)
+	}
+	if waits[0] < 29*time.Second || waits[0] > 30*time.Second+resetPad {
+		t.Errorf("waited %s, want until the reset (about 31s), not the 2s backoff", waits[0])
+	}
+
+	waits = nil
+	withRetryHeader := limited(30 * time.Second)
+	withRetryHeader.header = map[string]string{"x-should-retry": "true"}
+	url, count = scriptedServer(t, withRetryHeader, step{status: 200, body: openRouterCost})
+	m = &meter{p: openRouterAt(t, url), warnf: func(string, ...any) {}}
+	if _, err := m.Generate(context.Background(), Request{System: "s", User: "u", MaxTokens: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 2 || len(waits) != 1 || waits[0] < 29*time.Second {
+		t.Errorf("x-should-retry: true must still wait for the reset: requests %d, waits %v", count(), waits)
+	}
+
+	waits = nil
+	url, count = scriptedServer(t, limited(5*time.Minute))
+	m = &meter{p: openRouterAt(t, url), warnf: func(string, ...any) {}}
+	if _, err := m.Generate(context.Background(), Request{System: "s", User: "u", MaxTokens: 10}); err == nil {
+		t.Fatal("a reset beyond the cap should fail at once")
+	}
+	if count() != 1 || len(waits) != 0 {
+		t.Errorf("requests %d, waits %v; want one request and no wait", count(), waits)
+	}
+}

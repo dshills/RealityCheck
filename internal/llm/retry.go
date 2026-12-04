@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,20 +56,24 @@ func transient(ctx context.Context, err error) (retry bool, reason string, after
 	}
 	if status, header, ok := httpStatus(err); ok {
 		reason = fmt.Sprintf("HTTP %d", status)
+		after = retryAfter(header)
+		if after == 0 && status == http.StatusTooManyRequests {
+			after = rateLimitReset(header, errorBody(err))
+		}
 		switch header.Get("x-should-retry") {
 		case "true":
-			return true, reason, retryAfter(header)
+			return true, reason, after
 		case "false":
 			return false, reason, 0
 		}
 		switch {
 		case status == http.StatusRequestTimeout, status == http.StatusConflict,
 			status == http.StatusTooManyRequests, status >= 500:
-			return true, reason, retryAfter(header)
+			return true, reason, after
 		case status == http.StatusPaymentRequired && strings.Contains(err.Error(), "in_flight_budget_exhausted"):
 			// OpenRouter refuses requests beyond what the account's credit
 			// covers in flight; it clears as other requests finish.
-			return true, "OpenRouter in-flight budget exhausted", retryAfter(header)
+			return true, "OpenRouter in-flight budget exhausted", after
 		}
 		return false, reason, 0
 	}
@@ -148,6 +153,93 @@ func retryAfter(h http.Header) time.Duration {
 		}
 	}
 	return 0
+}
+
+// resetPad is added to a rate-limit reset time so that a retry does not
+// arrive just before the window opens because the clocks differ.
+const resetPad = time.Second
+
+// rateLimitReset reads X-RateLimit-Reset, the time a rate-limit window
+// opens again as a Unix timestamp in milliseconds (or seconds), from the
+// response headers or, where OpenRouter puts it on a 429, from the error
+// body's metadata.headers. It returns how long to wait until then, padded
+// by resetPad but not past maxRetryWait unless the reset itself is later
+// (then callWithRetry gives up at once). It returns 0 when there is no
+// usable value or the time has passed.
+func rateLimitReset(h http.Header, body string) time.Duration {
+	v := h.Get("X-RateLimit-Reset")
+	if v == "" && body != "" {
+		v = bodyRateLimitReset(body)
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	var at time.Time
+	switch {
+	case err != nil || n <= 0:
+		return 0
+	case n >= 1e12:
+		at = time.UnixMilli(n)
+	case n >= 1e9:
+		at = time.Unix(n, 0)
+	default:
+		// A small number could be seconds from now or a count; too
+		// ambiguous to wait on.
+		return 0
+	}
+	until := time.Until(at)
+	switch {
+	case until <= 0:
+		return 0
+	case until > maxRetryWait:
+		return until
+	}
+	return min(until+resetPad, maxRetryWait)
+}
+
+// bodyRateLimitReset finds metadata.headers.X-RateLimit-Reset in an error
+// body, which is either the error object itself (what the SDKs keep) or
+// the whole response with the object under "error".
+func bodyRateLimitReset(body string) string {
+	type meta struct {
+		Metadata struct {
+			Headers map[string]any `json:"headers"`
+		} `json:"metadata"`
+	}
+	var b struct {
+		meta
+		Error *meta `json:"error"`
+	}
+	if json.Unmarshal([]byte(body), &b) != nil {
+		return ""
+	}
+	headers := b.Metadata.Headers
+	if headers == nil && b.Error != nil {
+		headers = b.Error.Metadata.Headers
+	}
+	for k, v := range headers {
+		if !strings.EqualFold(k, "X-RateLimit-Reset") {
+			continue
+		}
+		switch v := v.(type) {
+		case string:
+			return v
+		case float64:
+			return strconv.FormatFloat(v, 'f', 0, 64)
+		}
+	}
+	return ""
+}
+
+// errorBody is the raw JSON error body of a provider API error, if any.
+func errorBody(err error) string {
+	var oe *openai.Error
+	if errors.As(err, &oe) {
+		return oe.RawJSON()
+	}
+	var ae *anthropic.Error
+	if errors.As(err, &ae) {
+		return ae.RawJSON()
+	}
+	return ""
 }
 
 // backoff is the wait before attempt n+1: retryBase doubled per attempt

@@ -384,7 +384,8 @@ OpenRouter models.
 
 A provider call that fails transiently is made again, up to 3 times in all,
 after about 2 s and then 4 s, or as long as the provider's `Retry-After`
-asks, up to a minute (a longer one fails the call at once):
+asks (on a 429 without it, until the `X-RateLimit-Reset` time that
+OpenRouter sends in its error body), up to a minute (a longer one fails the call at once):
 HTTP 408/409/429/5xx, OpenRouter's in-flight budget refusal and errors it
 returns inside a 200 response, Anthropic overload errors that arrive
 mid-stream, and dropped connections. Other errors fail at once. One policy
