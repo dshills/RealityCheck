@@ -153,7 +153,23 @@ func openaiResponse(name string, resp *openai.ChatCompletion) (Response, error) 
 	if choice.Message.Content == "" && !truncated {
 		return Response{}, fmt.Errorf("%s: response contained no content", name)
 	}
-	return Response{Text: choice.Message.Content, Truncated: truncated}, nil
+	usage := Usage{InputTokens: resp.Usage.PromptTokens, OutputTokens: resp.Usage.CompletionTokens}
+	usage.CostUSD, usage.CostKnown = reportedCost(resp.RawJSON())
+	return Response{Text: choice.Message.Content, Truncated: truncated, Usage: usage}, nil
+}
+
+// reportedCost reads usage.cost, the charge OpenRouter reports for a call.
+// OpenAI reports none.
+func reportedCost(raw string) (float64, bool) {
+	var body struct {
+		Usage struct {
+			Cost *float64 `json:"cost"`
+		} `json:"usage"`
+	}
+	if raw == "" || json.Unmarshal([]byte(raw), &body) != nil || body.Usage.Cost == nil {
+		return 0, false
+	}
+	return *body.Usage.Cost, true
 }
 
 // inBandError reports an error carried in a 200 response. OpenRouter does

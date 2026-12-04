@@ -50,7 +50,11 @@ func TestAnalyze_CacheHitSkipsProvider(t *testing.T) {
 	if !second.Meta.Cached {
 		t.Error("second run should be marked cached")
 	}
+	if first.Meta.Usage == nil || first.Meta.Usage.Calls != 1 || second.Meta.Usage != nil {
+		t.Errorf("usage: first %+v, cached %+v; a hit makes no call", first.Meta.Usage, second.Meta.Usage)
+	}
 	second.Meta.Cached = false
+	first.Meta.Usage = nil
 	a, _ := json.Marshal(first)
 	b, _ := json.Marshal(second)
 	if string(a) != string(b) {

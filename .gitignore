@@ -26,3 +26,6 @@
 
 # Output files
 *.realitycheck-*.tmp
+
+# Eval runs (see eval/README.md)
+eval/results/

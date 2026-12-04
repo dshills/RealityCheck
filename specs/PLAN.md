@@ -41,7 +41,7 @@ Types to define:
 
 PartialReport is the return type of internal/llm.Analyze. It contains only the fields the LLM populates. The CLI merges it with locally computed fields (score, verdict, counts, input metadata) to produce the final Report.
 
-Meta holds model, temperature, coverage_complete, unevaluated_count, response_truncated, inventory_signatures_omitted, inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted, findings_out_of_scope, and cached (SPEC §10). Input also holds phase and since, omitted when empty (Step 26). Every field except model, temperature, and coverage_complete is omitted from JSON when false or 0.
+Meta holds model, temperature, coverage_complete, unevaluated_count, response_truncated, inventory_signatures_omitted, inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted, usage, findings_out_of_scope, and cached (SPEC §10). Input also holds phase and since, omitted when empty (Step 26). Every field except model, temperature, and coverage_complete is omitted from JSON when false or 0.
 
 Constants/enums:
 - Verdict: ALIGNED, PARTIALLY_ALIGNED, DRIFT_DETECTED, VIOLATION
@@ -670,6 +670,15 @@ Narrow a check to the phase and files an agent is working on (SPEC §27).
 - CLI flags with REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY; library CheckOptions.Phase and Since
 
 Done when: unit tests cover phase detection (including sub-headings, a preamble, and a quoted non-increasing phase heading), selection by number and name, ambiguous and missing phases, changed files in a temporary repository (committed, staged, unstaged, untracked, ignored, deleted, subdirectory root, bad refs, outside git), the prompt text, and dropping out-of-scope findings; integration tests run --phase and --changed-only end-to-end with a mock provider and show their input errors exit 3.
+
+Step 27: Usage reporting and the model eval
+
+Report what each run's model calls cost, and measure models on a corpus with known defects.
+- internal/llm: Response.Usage (input and output tokens; the cost the provider reported, read from OpenRouter's usage.cost); a metering wrapper around the provider totals every call of a run into Meta.Usage; a cache hit reports no usage
+- internal/eval: load the corpus (eval/testdata/<case>/ with SPEC.md, PLAN.md, code/, defects.json); build the clean and seeded variants (each edit's text must occur exactly once, or the edit creates a file); run each variant through realitycheck.Check with the CLI's defaults and no cache; grade deterministically (a drift or violation defect is found when a finding cites its labeled file and symbol; a gap when its requirement is PARTIAL or NOT_IMPLEMENTED or a violation names it); summarize per model with Wilson intervals
+- cmd/realitycheck-eval: --provider, --models, --runs, --cases, --parallel, --timeout, --max-tokens, --out, --dry-run, --summarize; retry a check OpenRouter refuses for its in-flight budget
+
+Done when: a unit test applies every corpus edit and parses both variants of every case, checks every label resolves, and grades a constructed report; a runner test with a fake check covers results, the summary, and the budget retry; eval/README.md records a comparison of models.
 
 ⸻
 

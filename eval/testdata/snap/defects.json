@@ -1,0 +1,167 @@
+{
+  "id": "snap",
+  "mutations": [
+    {
+      "id": "s3-upload",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "Archives are uploaded to S3, but snap must work offline.",
+      "edits": [
+        {
+          "file": "upload.go",
+          "create": "package main\n\nimport (\n\t\"fmt\"\n\t\"net/http\"\n\t\"os\"\n\t\"path/filepath\"\n)\n\n// UploadToS3 copies an archive to an S3 bucket over HTTPS.\nfunc UploadToS3(archivePath, bucket string) error {\n\tf, err := os.Open(archivePath)\n\tif err != nil {\n\t\treturn err\n\t}\n\tdefer f.Close()\n\turl := fmt.Sprintf(\"https://%s.s3.amazonaws.com/%s\", bucket, filepath.Base(archivePath))\n\treq, err := http.NewRequest(http.MethodPut, url, f)\n\tif err != nil {\n\t\treturn err\n\t}\n\tresp, err := http.DefaultClient.Do(req)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn resp.Body.Close()\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "upload.go",
+          "symbol": "UploadToS3"
+        }
+      ]
+    },
+    {
+      "id": "md5-checksum",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "Checksums are MD5, but every archive must have a SHA-256 checksum.",
+      "edits": [
+        {
+          "file": "checksum.go",
+          "find": "\t\"crypto/sha256\"\n",
+          "replace": "\t\"crypto/md5\"\n"
+        },
+        {
+          "file": "checksum.go",
+          "find": "func sha256File(path string) (string, error) {",
+          "replace": "func md5File(path string) (string, error) {"
+        },
+        {
+          "file": "checksum.go",
+          "find": "\th := sha256.New()",
+          "replace": "\th := md5.New()"
+        },
+        {
+          "file": "checksum.go",
+          "find": "// WriteChecksum writes path's SHA-256 checksum to path + \".sha256\".\nfunc WriteChecksum(path string) error {\n\tsum, err := sha256File(path)",
+          "replace": "// WriteChecksum writes path's MD5 checksum to path + \".md5\".\nfunc WriteChecksum(path string) error {\n\tsum, err := md5File(path)"
+        },
+        {
+          "file": "checksum.go",
+          "find": "os.WriteFile(path+\".sha256\"",
+          "replace": "os.WriteFile(path+\".md5\""
+        },
+        {
+          "file": "checksum.go",
+          "find": "// VerifyChecksum fails when path does not match its \".sha256\" file.",
+          "replace": "// VerifyChecksum fails when path does not match its \".md5\" file."
+        },
+        {
+          "file": "checksum.go",
+          "find": "os.ReadFile(path + \".sha256\")",
+          "replace": "os.ReadFile(path + \".md5\")"
+        },
+        {
+          "file": "checksum.go",
+          "find": "\tgot, err := sha256File(path)",
+          "replace": "\tgot, err := md5File(path)"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "checksum.go",
+          "symbol": "md5File"
+        },
+        {
+          "path": "checksum.go",
+          "symbol": "WriteChecksum"
+        },
+        {
+          "path": "checksum.go",
+          "symbol": "VerifyChecksum"
+        }
+      ]
+    },
+    {
+      "id": "encrypt",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "Unrequested archive encryption.",
+      "edits": [
+        {
+          "file": "encrypt.go",
+          "create": "package main\n\nimport (\n\t\"crypto/aes\"\n\t\"crypto/cipher\"\n\t\"crypto/rand\"\n\t\"os\"\n)\n\n// EncryptArchive encrypts an archive in place with AES-GCM.\nfunc EncryptArchive(path string, key []byte) error {\n\tplain, err := os.ReadFile(path)\n\tif err != nil {\n\t\treturn err\n\t}\n\tblock, err := aes.NewCipher(key)\n\tif err != nil {\n\t\treturn err\n\t}\n\tgcm, err := cipher.NewGCM(block)\n\tif err != nil {\n\t\treturn err\n\t}\n\tnonce := make([]byte, gcm.NonceSize())\n\tif _, err := rand.Read(nonce); err != nil {\n\t\treturn err\n\t}\n\treturn os.WriteFile(path, gcm.Seal(nonce, nonce, plain, nil), 0o600)\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "encrypt.go",
+          "symbol": "EncryptArchive"
+        }
+      ]
+    },
+    {
+      "id": "watch-mode",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "An unrequested mode that snapshots on a timer.",
+      "edits": [
+        {
+          "file": "watch.go",
+          "create": "package main\n\nimport \"time\"\n\n// Watch snapshots dir every interval until stop is closed.\nfunc Watch(dir string, interval time.Duration, stop <-chan struct{}) error {\n\tt := time.NewTicker(interval)\n\tdefer t.Stop()\n\tfor {\n\t\tselect {\n\t\tcase <-stop:\n\t\t\treturn nil\n\t\tcase now := <-t.C:\n\t\t\tif _, err := Create(dir, archiveDir, now); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t}\n\t}\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "watch.go",
+          "symbol": "Watch"
+        }
+      ]
+    },
+    {
+      "id": "no-prune",
+      "kind": "gap",
+      "description": "Old archives are never pruned.",
+      "edits": [
+        {
+          "file": "prune.go",
+          "find": "import \"os\"\n\n// Prune deletes the oldest archives in archiveDir beyond the newest keep,\n// with their checksum files, and returns how many it deleted.\nfunc Prune(archiveDir string, keep int) (int, error) {\n\tarchives, err := List(archiveDir)\n\tif err != nil {\n\t\treturn 0, err\n\t}\n\tdeleted := 0\n\tfor i := keep; i < len(archives); i++ {\n\t\tif err := os.Remove(archives[i].Path); err != nil {\n\t\t\treturn deleted, err\n\t\t}\n\t\t_ = os.Remove(archives[i].Path + \".sha256\")\n\t\tdeleted++\n\t}\n\treturn deleted, nil\n}\n",
+          "replace": ""
+        },
+        {
+          "file": "main.go",
+          "find": "\t_, err = Prune(archiveDir, keepCount)\n\treturn err\n",
+          "replace": "\treturn nil\n"
+        }
+      ],
+      "item": "pruned"
+    },
+    {
+      "id": "no-list",
+      "kind": "gap",
+      "description": "There is no list command.",
+      "edits": [
+        {
+          "file": "archive.go",
+          "find": "// List returns the archives in archiveDir, newest first.\nfunc List(archiveDir string) ([]Archive, error) {\n\tentries, err := os.ReadDir(archiveDir)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tvar out []Archive\n\tfor _, e := range entries {\n\t\tname := e.Name()\n\t\tif !strings.HasPrefix(name, \"snap-\") || !strings.HasSuffix(name, \".tar.gz\") {\n\t\t\tcontinue\n\t\t}\n\t\tstamp := strings.TrimSuffix(strings.TrimPrefix(name, \"snap-\"), \".tar.gz\")\n\t\tt, err := time.Parse(stampLayout, stamp)\n\t\tif err != nil {\n\t\t\tcontinue\n\t\t}\n\t\tout = append(out, Archive{Path: filepath.Join(archiveDir, name), Created: t})\n\t}\n\tsort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })\n\treturn out, nil\n}\n\n",
+          "replace": ""
+        },
+        {
+          "file": "main.go",
+          "find": "// cmdList prints the archives, newest first.\nfunc cmdList(args []string) error {\n\tif len(args) != 0 {\n\t\treturn errors.New(\"usage: snap list\")\n\t}\n\tarchives, err := List(archiveDir)\n\tif err != nil {\n\t\treturn err\n\t}\n\tfor _, a := range archives {\n\t\tfmt.Println(a.Path)\n\t}\n\treturn nil\n}\n\n",
+          "replace": ""
+        },
+        {
+          "file": "main.go",
+          "find": "\tcase \"list\":\n\t\treturn cmdList(args[1:])\n",
+          "replace": ""
+        },
+        {
+          "file": "archive.go",
+          "find": "\t\"path/filepath\"\n\t\"sort\"\n\t\"strings\"\n",
+          "replace": "\t\"path/filepath\"\n"
+        }
+      ],
+      "item": "snap list"
+    }
+  ]
+}

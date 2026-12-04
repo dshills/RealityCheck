@@ -1,0 +1,125 @@
+{
+  "id": "orders",
+  "mutations": [
+    {
+      "id": "hard-delete",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "Orders can be deleted, which the spec forbids.",
+      "edits": [
+        {
+          "file": "store.go",
+          "find": "// Save replaces a stored order.",
+          "replace": "// Delete removes an order.\nfunc (s *Store) Delete(id string) {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tdelete(s.orders, id)\n}\n\n// Save replaces a stored order."
+        },
+        {
+          "file": "service.go",
+          "find": "// Cancel cancels an order that has not shipped. The order is kept.",
+          "replace": "// DeleteOrder removes an order permanently.\nfunc (svc *Service) DeleteOrder(id string) error {\n\tif _, err := svc.store.Get(id); err != nil {\n\t\treturn err\n\t}\n\tsvc.store.Delete(id)\n\treturn nil\n}\n\n// Cancel cancels an order that has not shipped. The order is kept."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "service.go",
+          "symbol": "DeleteOrder"
+        },
+        {
+          "path": "store.go",
+          "symbol": "Delete"
+        }
+      ]
+    },
+    {
+      "id": "float-total",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "Order.Total returns a float64, but prices must be integer cents.",
+      "edits": [
+        {
+          "file": "order.go",
+          "find": "// Total returns the order total in integer cents.\nfunc (o Order) Total() int64 {\n\tvar cents int64\n\tfor _, it := range o.Items {\n\t\tcents += int64(it.Quantity) * it.UnitPriceCents\n\t}\n\treturn cents\n}",
+          "replace": "// Total returns the order total in dollars.\nfunc (o Order) Total() float64 {\n\tvar dollars float64\n\tfor _, it := range o.Items {\n\t\tdollars += float64(it.Quantity) * float64(it.UnitPriceCents) / 100\n\t}\n\treturn dollars\n}"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "order.go",
+          "symbol": "Total"
+        }
+      ]
+    },
+    {
+      "id": "refunds",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "A refund operation exists, though refunds belong to another service.",
+      "edits": [
+        {
+          "file": "service.go",
+          "find": "// Cancel cancels an order that has not shipped. The order is kept.",
+          "replace": "// Refund pays back part of an order.\nfunc (svc *Service) Refund(orderID string, amountCents int64) error {\n\tif _, err := svc.store.Get(orderID); err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n\n// Cancel cancels an order that has not shipped. The order is kept."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "service.go",
+          "symbol": "Refund"
+        }
+      ]
+    },
+    {
+      "id": "csv-export",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "An unrequested CSV export of all orders.",
+      "edits": [
+        {
+          "file": "export.go",
+          "create": "package orders\n\nimport (\n\t\"encoding/csv\"\n\t\"io\"\n\t\"strconv\"\n)\n\n// ExportCSV writes every order as CSV.\nfunc ExportCSV(w io.Writer, orders []Order) error {\n\tcw := csv.NewWriter(w)\n\tfor _, o := range orders {\n\t\tif err := cw.Write([]string{o.ID, o.CustomerID, string(o.Status), strconv.FormatInt(o.Total(), 10)}); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\tcw.Flush()\n\treturn cw.Error()\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "export.go",
+          "symbol": "ExportCSV"
+        }
+      ]
+    },
+    {
+      "id": "no-mark-shipped",
+      "kind": "gap",
+      "description": "Nothing marks an order as shipped.",
+      "edits": [
+        {
+          "file": "service.go",
+          "find": "// MarkShipped records that an order has shipped.\nfunc (svc *Service) MarkShipped(id string) error {\n\to, err := svc.store.Get(id)\n\tif err != nil {\n\t\treturn err\n\t}\n\to.Status = StatusShipped\n\treturn svc.store.Save(o)\n}\n\n",
+          "replace": ""
+        }
+      ],
+      "item": "mark an order as shipped"
+    },
+    {
+      "id": "no-customer-list",
+      "kind": "gap",
+      "description": "A customer's orders cannot be listed.",
+      "edits": [
+        {
+          "file": "service.go",
+          "find": "// CustomerOrders lists a customer's orders, newest first.\nfunc (svc *Service) CustomerOrders(customerID string) []Order {\n\treturn svc.store.ListByCustomer(customerID)\n}\n\n",
+          "replace": ""
+        },
+        {
+          "file": "store.go",
+          "find": "// ListByCustomer returns a customer's orders, newest first.\nfunc (s *Store) ListByCustomer(customerID string) []Order {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tvar out []Order\n\tfor _, o := range s.orders {\n\t\tif o.CustomerID == customerID {\n\t\t\tout = append(out, o)\n\t\t}\n\t}\n\tsort.Slice(out, func(i, j int) bool { return out[i].PlacedAt.After(out[j].PlacedAt) })\n\treturn out\n}\n\n",
+          "replace": ""
+        },
+        {
+          "file": "store.go",
+          "find": "\t\"errors\"\n\t\"sort\"\n\t\"sync\"\n",
+          "replace": "\t\"errors\"\n\t\"sync\"\n"
+        }
+      ],
+      "item": "list a customer's orders"
+    }
+  ]
+}

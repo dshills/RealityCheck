@@ -227,6 +227,7 @@ meta fields:
 	•	inventory_signatures_omitted — Go symbols were listed by name only to fit the inventory cap (§19); omitted when false.
 	•	inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted — part of the inventory was left out to fit the cap, and how many entries of each kind; omitted when false or 0.
 	•	cached — the result came from the result cache and no model call was made (§23); omitted when false.
+	•	usage — what the run’s model calls consumed: calls, input_tokens (cached prompt tokens included), output_tokens (hidden reasoning included), and cost_usd, the charge the provider reported, present only when every call reported one (OpenRouter does). Omitted on a cache hit, since no call was made.
 	•	findings_out_of_scope — drift findings and violations dropped because they cite no file changed since input.since (§27); omitted when 0.
 
 ⸻

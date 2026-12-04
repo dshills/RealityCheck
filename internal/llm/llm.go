@@ -63,6 +63,63 @@ type Response struct {
 	Text string
 	// Truncated is true when the provider stopped at the output token limit.
 	Truncated bool
+	// Usage is what the call consumed, as far as the provider reports it.
+	Usage Usage
+}
+
+// Usage is what a model call consumed. Input counts every prompt token,
+// cached ones included; output counts hidden reasoning tokens too.
+type Usage struct {
+	InputTokens  int64
+	OutputTokens int64
+	// CostUSD is the charge the provider reported for the call; CostKnown
+	// is false when it reported none (only OpenRouter reports one).
+	CostUSD   float64
+	CostKnown bool
+}
+
+// meter wraps a provider and totals the usage of every call made through
+// it: the first call, a repair, and a coverage follow-up alike.
+type meter struct {
+	p           Provider
+	calls       int
+	in, out     int64
+	cost        float64
+	costUnknown bool
+}
+
+func (m *meter) Complete(ctx context.Context, system, user string, maxTokens int, temperature float64) (string, error) {
+	resp, err := m.Generate(ctx, Request{System: system, User: user, MaxTokens: maxTokens, Temperature: temperature})
+	return resp.Text, err
+}
+
+func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
+	resp, err := generate(ctx, m.p, req)
+	m.calls++
+	if err != nil {
+		// A failed call may still have been charged, and its tokens are
+		// unknown, so the run's total cost is unknown too.
+		m.costUnknown = true
+		return resp, err
+	}
+	m.in += resp.Usage.InputTokens
+	m.out += resp.Usage.OutputTokens
+	if resp.Usage.CostKnown {
+		m.cost += resp.Usage.CostUSD
+	} else {
+		m.costUnknown = true
+	}
+	return resp, nil
+}
+
+// usage reports the totals; the cost only when every call reported one.
+func (m *meter) usage() *schema.Usage {
+	u := &schema.Usage{Calls: m.calls, InputTokens: m.in, OutputTokens: m.out}
+	if m.calls > 0 && !m.costUnknown {
+		cost := m.cost
+		u.CostUSD = &cost
+	}
+	return u
 }
 
 // Generator is implemented by providers that support native structured
@@ -202,7 +259,11 @@ func Analyze(
 		}
 	}
 
-	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, inventory)
+	m := &meter{}
+	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, inventory, m)
+	if err == nil {
+		report.Meta.Usage = m.usage()
+	}
 	if err == nil && key != "" && report.Meta.CoverageComplete {
 		if err := storeCached(opts.Cache, key, report); err != nil {
 			opts.warnf("%v", err)
@@ -221,11 +282,14 @@ func analyze(
 	opts Options,
 	sysPrompt, userPrompt string,
 	inventory codeindex.Rendered,
+	m *meter,
 ) (*schema.PartialReport, error) {
-	provider, err := NewProvider(opts.Provider, opts.Model)
+	p, err := NewProvider(opts.Provider, opts.Model)
 	if err != nil {
 		return nil, fmt.Errorf("llm: create provider: %w", err)
 	}
+	m.p = p
+	var provider Provider = m
 
 	// The prompt shows every item, with informational ones as context.
 	// Coverage is owed only for items that carry an ID.
@@ -1237,5 +1301,9 @@ func anthropicResponse(msg *anthropic.Message) (Response, error) {
 	if len(parts) == 0 && !truncated {
 		return Response{}, fmt.Errorf("anthropic: response contained no text content blocks")
 	}
-	return Response{Text: strings.Join(parts, ""), Truncated: truncated}, nil
+	u := msg.Usage
+	return Response{Text: strings.Join(parts, ""), Truncated: truncated, Usage: Usage{
+		InputTokens:  u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+		OutputTokens: u.OutputTokens,
+	}}, nil
 }

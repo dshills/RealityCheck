@@ -136,3 +136,20 @@ func TestInBandError_NormalResponses(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenRouter_ReportsUsageAndCost(t *testing.T) {
+	body := `{"id":"x","object":"chat.completion","created":0,"model":"m",` +
+		`"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{}"}}],` +
+		`"usage":{"prompt_tokens":1200,"completion_tokens":300,"total_tokens":1500,"cost":0.0042}}`
+	_, p := startOpenRouter(t, http.StatusOK, body)
+	resp, err := p.(Generator).Generate(context.Background(), Request{System: "s", User: "u", MaxTokens: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := resp.Usage; u.InputTokens != 1200 || u.OutputTokens != 300 || !u.CostKnown || u.CostUSD != 0.0042 {
+		t.Errorf("usage = %+v", u)
+	}
+	if _, known := reportedCost(openaiOK); known {
+		t.Error("a response without usage.cost has no known cost")
+	}
+}

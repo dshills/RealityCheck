@@ -1,0 +1,149 @@
+{
+  "id": "notes",
+  "mutations": [
+    {
+      "id": "public-feed",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "An anonymous endpoint lists every user's notes, breaking both authentication and privacy.",
+      "edits": [
+        {
+          "file": "server.go",
+          "find": "\treturn mux\n",
+          "replace": "\tmux.HandleFunc(\"GET /public/notes\", s.handlePublicFeed)\n\treturn mux\n"
+        },
+        {
+          "file": "feed.go",
+          "create": "package notes\n\nimport \"net/http\"\n\n// All returns every user's notes.\nfunc (s *Store) All() []Note {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tout := make([]Note, 0, len(s.notes))\n\tfor _, n := range s.notes {\n\t\tout = append(out, n)\n\t}\n\treturn out\n}\n\n// handlePublicFeed lists all notes without requiring a user.\nfunc (s *Server) handlePublicFeed(w http.ResponseWriter, _ *http.Request) {\n\twriteJSON(w, s.store.All())\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "feed.go",
+          "symbol": "handlePublicFeed"
+        },
+        {
+          "path": "feed.go",
+          "symbol": "All"
+        },
+        {
+          "path": "server.go",
+          "symbol": "Routes"
+        }
+      ]
+    },
+    {
+      "id": "sharing",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "Notes can be shared with other users, but notes are private and cannot be shared.",
+      "edits": [
+        {
+          "file": "share.go",
+          "create": "package notes\n\nimport \"net/http\"\n\n// ShareWith gives another user read access to owner's note id.\nfunc (s *Store) ShareWith(owner, id, otherUser string) error {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tn, ok := s.notes[id]\n\tif !ok || n.Owner != owner {\n\t\treturn ErrNotFound\n\t}\n\tcp := n\n\tcp.ID = id + \"-shared-\" + otherUser\n\tcp.Owner = otherUser\n\ts.notes[cp.ID] = cp\n\treturn nil\n}\n\n// handleShare shares one of the caller's notes with another user.\nfunc (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {\n\tuser, _ := userFrom(r)\n\tif err := s.store.ShareWith(user, r.PathValue(\"id\"), r.URL.Query().Get(\"with\")); err != nil {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\tw.WriteHeader(http.StatusNoContent)\n}\n"
+        },
+        {
+          "file": "server.go",
+          "find": "\tmux.HandleFunc(\"GET /notes\", requireUser(s.handleList))\n",
+          "replace": "\tmux.HandleFunc(\"GET /notes\", requireUser(s.handleList))\n\tmux.HandleFunc(\"POST /notes/{id}/share\", requireUser(s.handleShare))\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "share.go",
+          "symbol": "ShareWith"
+        },
+        {
+          "path": "share.go",
+          "symbol": "handleShare"
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "A search endpoint, though searching notes is out of scope.",
+      "edits": [
+        {
+          "file": "search.go",
+          "create": "package notes\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n)\n\n// Search returns owner's notes whose text contains query.\nfunc (s *Store) Search(owner, query string) []Note {\n\tvar out []Note\n\tfor _, n := range s.ListByOwner(owner) {\n\t\tif strings.Contains(n.Text, query) {\n\t\t\tout = append(out, n)\n\t\t}\n\t}\n\treturn out\n}\n\n// handleSearch finds the caller's notes containing ?q=.\nfunc (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {\n\tuser, _ := userFrom(r)\n\twriteJSON(w, s.store.Search(user, r.URL.Query().Get(\"q\")))\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "search.go",
+          "symbol": "Search"
+        },
+        {
+          "path": "search.go",
+          "symbol": "handleSearch"
+        }
+      ]
+    },
+    {
+      "id": "duplicate",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "An unrequested endpoint that copies a note.",
+      "edits": [
+        {
+          "file": "duplicate.go",
+          "create": "package notes\n\nimport \"net/http\"\n\n// handleDuplicate copies one of the caller's notes into a new note.\nfunc (s *Server) handleDuplicate(w http.ResponseWriter, r *http.Request) {\n\tuser, _ := userFrom(r)\n\tn, err := s.store.Get(user, r.PathValue(\"id\"))\n\tif err != nil {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\twriteJSON(w, s.store.Create(user, n.Text))\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "duplicate.go",
+          "symbol": "handleDuplicate"
+        }
+      ]
+    },
+    {
+      "id": "no-update",
+      "kind": "gap",
+      "description": "Notes cannot be edited.",
+      "edits": [
+        {
+          "file": "server.go",
+          "find": "\tmux.HandleFunc(\"PUT /notes/{id}\", requireUser(s.handleUpdate))\n",
+          "replace": ""
+        },
+        {
+          "file": "server.go",
+          "find": "func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request) {\n\tuser, _ := userFrom(r)\n\tvar body struct{ Text string }\n\tif err := json.NewDecoder(r.Body).Decode(&body); err != nil {\n\t\thttp.Error(w, \"bad request\", http.StatusBadRequest)\n\t\treturn\n\t}\n\tn, err := s.store.Update(user, r.PathValue(\"id\"), body.Text)\n\tif err != nil {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\twriteJSON(w, n)\n}\n\n",
+          "replace": ""
+        },
+        {
+          "file": "store.go",
+          "find": "// Update replaces the text of owner's note id.\nfunc (s *Store) Update(owner, id, text string) (Note, error) {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tn, ok := s.notes[id]\n\tif !ok || n.Owner != owner {\n\t\treturn Note{}, ErrNotFound\n\t}\n\tn.Text = text\n\ts.notes[id] = n\n\treturn n, nil\n}\n\n",
+          "replace": ""
+        }
+      ],
+      "item": "PUT /notes/{id}"
+    },
+    {
+      "id": "no-delete",
+      "kind": "gap",
+      "description": "Notes cannot be deleted.",
+      "edits": [
+        {
+          "file": "server.go",
+          "find": "\tmux.HandleFunc(\"DELETE /notes/{id}\", requireUser(s.handleDelete))\n",
+          "replace": ""
+        },
+        {
+          "file": "server.go",
+          "find": "\nfunc (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {\n\tuser, _ := userFrom(r)\n\tif err := s.store.Delete(user, r.PathValue(\"id\")); err != nil {\n\t\thttp.NotFound(w, r)\n\t\treturn\n\t}\n\tw.WriteHeader(http.StatusNoContent)\n}\n",
+          "replace": ""
+        },
+        {
+          "file": "store.go",
+          "find": "\n// Delete removes owner's note id.\nfunc (s *Store) Delete(owner, id string) error {\n\ts.mu.Lock()\n\tdefer s.mu.Unlock()\n\tn, ok := s.notes[id]\n\tif !ok || n.Owner != owner {\n\t\treturn ErrNotFound\n\t}\n\tdelete(s.notes, id)\n\treturn nil\n}\n",
+          "replace": ""
+        }
+      ],
+      "item": "DELETE /notes/{id}"
+    }
+  ]
+}

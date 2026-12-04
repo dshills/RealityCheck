@@ -165,6 +165,8 @@ type Meta struct {
 	InventorySymbolsOmitted int  `json:"inventory_symbols_omitted,omitempty"`
 	InventoryTestsOmitted   int  `json:"inventory_tests_omitted,omitempty"`
 	InventoryFilesOmitted   int  `json:"inventory_files_omitted,omitempty"`
+	// Usage is what the run's model calls consumed; omitted on a cache hit.
+	Usage *Usage `json:"usage,omitempty"`
 	// FindingsOutOfScope counts drift findings and violations dropped
 	// because they cite no file changed since Input.Since.
 	FindingsOutOfScope int `json:"findings_out_of_scope,omitempty"`
@@ -172,6 +174,17 @@ type Meta struct {
 	// prompts, options, code index, and tool build matched an earlier
 	// complete run, so no LLM call was made.
 	Cached bool `json:"cached,omitempty"`
+}
+
+// Usage totals a run's model calls: the first call, a repair, and a
+// coverage follow-up. Input counts cached prompt tokens too; output counts
+// hidden reasoning. CostUSD is the charge the provider reported (OpenRouter
+// does), omitted unless every call reported one.
+type Usage struct {
+	Calls        int      `json:"calls"`
+	InputTokens  int64    `json:"input_tokens"`
+	OutputTokens int64    `json:"output_tokens"`
+	CostUSD      *float64 `json:"cost_usd,omitempty"`
 }
 
 // PartialReport contains only the fields populated by the LLM.

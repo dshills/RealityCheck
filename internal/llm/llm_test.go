@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/dshills/realitycheck/internal/codeindex"
@@ -365,4 +366,87 @@ func TestValidateEvidence_SignatureCitationsBecomeNames(t *testing.T) {
 			t.Errorf("%q: symbol = %q (errs %v), want %q", cited[1], got, errs, want)
 		}
 	}
+}
+
+// usageProvider answers in turn and reports fixed usage per call.
+type usageProvider struct {
+	responses []string
+	usage     []Usage
+	n         int
+}
+
+func (p *usageProvider) Complete(context.Context, string, string, int, float64) (string, error) {
+	return "", fmt.Errorf("Complete must not be called")
+}
+
+func (p *usageProvider) Generate(context.Context, Request) (Response, error) {
+	i := p.n
+	p.n++
+	return Response{Text: p.responses[i], Usage: p.usage[i]}, nil
+}
+
+func TestAnalyze_TotalsUsageAcrossCalls(t *testing.T) {
+	full := `{"drift":[],"violations":[],"coverage":{"spec":[{"id":"SPEC-001","status":"IMPLEMENTED","evidence":[]}],` +
+		`"plan":[{"id":"PLAN-001","status":"IMPLEMENTED","evidence":[]}]}}`
+	for name, tc := range map[string]struct {
+		usage    []Usage
+		wantCost *float64
+	}{
+		"all costs known": {[]Usage{{InputTokens: 100, OutputTokens: 10, CostUSD: 0.01, CostKnown: true}, {InputTokens: 200, OutputTokens: 20, CostUSD: 0.02, CostKnown: true}}, ptr(0.03)},
+		"one cost unknown": {[]Usage{{InputTokens: 100, OutputTokens: 10, CostUSD: 0.01, CostKnown: true}, {InputTokens: 200, OutputTokens: 20}}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The first response is not JSON, so a repair call follows.
+			p := &usageProvider{responses: []string{"not json", full}, usage: tc.usage}
+			orig := NewProvider
+			NewProvider = func(string, string) (Provider, error) { return p, nil }
+			t.Cleanup(func() { NewProvider = orig })
+			r, err := Analyze(context.Background(), items("SPEC", 1), items("PLAN", 1), testIndex(), loadGeneralProfile(t), Options{Model: "m", MaxTokens: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := r.Meta.Usage
+			if u == nil || u.Calls != 2 || u.InputTokens != 300 || u.OutputTokens != 30 {
+				t.Fatalf("usage = %+v", u)
+			}
+			if (u.CostUSD == nil) != (tc.wantCost == nil) || (u.CostUSD != nil && math.Abs(*u.CostUSD-*tc.wantCost) > 1e-12) {
+				t.Errorf("cost = %v, want %v", u.CostUSD, tc.wantCost)
+			}
+		})
+	}
+}
+
+func ptr(f float64) *float64 { return &f }
+
+// A failed coverage follow-up is still a call, and makes the cost unknown.
+func TestAnalyze_FailedFollowUpCountsAsCall(t *testing.T) {
+	partial := `{"drift":[],"violations":[],"coverage":{"spec":[{"id":"SPEC-001","status":"IMPLEMENTED","evidence":[]}],"plan":[]}}`
+	p := &failingSecondProvider{first: Response{Text: partial, Usage: Usage{InputTokens: 100, OutputTokens: 10, CostUSD: 0.01, CostKnown: true}}}
+	orig := NewProvider
+	NewProvider = func(string, string) (Provider, error) { return p, nil }
+	t.Cleanup(func() { NewProvider = orig })
+	r, err := Analyze(context.Background(), items("SPEC", 1), items("PLAN", 1), testIndex(), loadGeneralProfile(t), Options{Model: "m", MaxTokens: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := r.Meta.Usage; u == nil || u.Calls != 2 || u.CostUSD != nil {
+		t.Errorf("usage = %+v; want 2 calls and an unknown cost", u)
+	}
+}
+
+type failingSecondProvider struct {
+	first Response
+	n     int
+}
+
+func (p *failingSecondProvider) Complete(context.Context, string, string, int, float64) (string, error) {
+	return "", fmt.Errorf("Complete must not be called")
+}
+
+func (p *failingSecondProvider) Generate(context.Context, Request) (Response, error) {
+	p.n++
+	if p.n == 1 {
+		return p.first, nil
+	}
+	return Response{}, fmt.Errorf("follow-up failed")
 }

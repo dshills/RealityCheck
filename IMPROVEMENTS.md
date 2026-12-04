@@ -268,6 +268,10 @@ back to names before dropping symbols.
 
 ### 16. Token and cost visibility
 **Tokens**
+**Status: mostly done** (with the model eval). `meta.usage` records calls,
+input tokens (cached included), output tokens (reasoning included), and the
+provider-reported cost, which OpenRouter gives. Still open: a separate
+`cache_read_tokens`, and a usage line under `--verbose`.
 - Record provider usage (`input_tokens`, `output_tokens`, `cache_read_tokens`,
   calls) in `meta` and in `--verbose`. Without this there is no way to see
   whether items 7–12 are working in a given environment.

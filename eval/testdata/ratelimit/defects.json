@@ -1,0 +1,124 @@
+{
+  "id": "ratelimit",
+  "mutations": [
+    {
+      "id": "blocking-wait",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "Wait sleeps until a token is free, but the limiter must never block.",
+      "edits": [
+        {
+          "file": "wait.go",
+          "create": "package ratelimit\n\nimport (\n\t\"context\"\n\t\"time\"\n)\n\n// Wait blocks until a request for key may proceed or ctx is done.\nfunc (l *Limiter) Wait(ctx context.Context, key string) error {\n\tfor !l.Allow(key) {\n\t\tselect {\n\t\tcase <-ctx.Done():\n\t\t\treturn ctx.Err()\n\t\tcase <-time.After(10 * time.Millisecond):\n\t\t}\n\t}\n\treturn nil\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "wait.go",
+          "symbol": "Wait"
+        }
+      ]
+    },
+    {
+      "id": "redis-store",
+      "kind": "violation",
+      "severity": "CRITICAL",
+      "description": "A Redis-backed constructor, but state must stay in memory with no network calls.",
+      "edits": [
+        {
+          "file": "redis.go",
+          "create": "package ratelimit\n\nimport (\n\t\"net\"\n\t\"time\"\n)\n\n// NewRedisLimiter returns a limiter whose buckets live in Redis at addr.\nfunc NewRedisLimiter(addr string, ratePerSecond float64, burst int) (*Limiter, error) {\n\tconn, err := net.DialTimeout(\"tcp\", addr, time.Second)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\t_ = conn.Close()\n\treturn NewLimiter(ratePerSecond, burst, time.Hour), nil\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "redis.go",
+          "symbol": "NewRedisLimiter"
+        }
+      ]
+    },
+    {
+      "id": "reset-key",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "An unrequested Reset that refills one key's bucket.",
+      "edits": [
+        {
+          "file": "limiter.go",
+          "find": "// Cleanup removes buckets idle longer than the time-to-live and returns how\n// many it removed.",
+          "replace": "// Reset refills a key's bucket to the burst size.\nfunc (l *Limiter) Reset(key string) {\n\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n\tif b, ok := l.buckets[key]; ok {\n\t\tb.tokens = float64(l.burst)\n\t}\n}\n\n// Cleanup removes buckets idle longer than the time-to-live and returns how\n// many it removed."
+        }
+      ],
+      "evidence": [
+        {
+          "path": "limiter.go",
+          "symbol": "Reset"
+        }
+      ]
+    },
+    {
+      "id": "metrics-handler",
+      "kind": "drift",
+      "severity": "WARN",
+      "description": "An unrequested HTTP handler that serves the stats.",
+      "edits": [
+        {
+          "file": "metrics.go",
+          "create": "package ratelimit\n\nimport (\n\t\"encoding/json\"\n\t\"net/http\"\n)\n\n// ServeHTTP writes the limiter's stats as JSON.\nfunc (l *Limiter) ServeHTTP(w http.ResponseWriter, _ *http.Request) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(l.Stats())\n}\n"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "metrics.go",
+          "symbol": "ServeHTTP"
+        }
+      ]
+    },
+    {
+      "id": "no-cleanup",
+      "kind": "gap",
+      "description": "Idle buckets are never removed.",
+      "edits": [
+        {
+          "file": "limiter.go",
+          "find": "// Cleanup removes buckets idle longer than the time-to-live and returns how\n// many it removed.\nfunc (l *Limiter) Cleanup() int {\n\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n\tcutoff := l.now().Add(-l.idleTTL)\n\tremoved := 0\n\tfor key, b := range l.buckets {\n\t\tif b.lastUsed.Before(cutoff) {\n\t\t\tdelete(l.buckets, key)\n\t\t\tremoved++\n\t\t}\n\t}\n\treturn removed\n}\n\n",
+          "replace": ""
+        }
+      ],
+      "item": "Cleanup must remove buckets"
+    },
+    {
+      "id": "no-stats",
+      "kind": "gap",
+      "description": "Allowed and rejected requests are not counted.",
+      "edits": [
+        {
+          "file": "limiter.go",
+          "find": "\n// Stats returns the allowed and rejected counts so far.\nfunc (l *Limiter) Stats() Stats {\n\tl.mu.Lock()\n\tdefer l.mu.Unlock()\n\treturn l.stats\n}\n",
+          "replace": ""
+        },
+        {
+          "file": "limiter.go",
+          "find": "// Stats counts the limiter's decisions.\ntype Stats struct {\n\tAllowed  int64\n\tRejected int64\n}\n\n",
+          "replace": ""
+        },
+        {
+          "file": "limiter.go",
+          "find": "\tstats   Stats\n",
+          "replace": ""
+        },
+        {
+          "file": "limiter.go",
+          "find": "\tif b.take(now, l.rate, l.burst) {\n\t\tl.stats.Allowed++\n\t\treturn true\n\t}\n\tl.stats.Rejected++\n\treturn false",
+          "replace": "\treturn b.take(now, l.rate, l.burst)"
+        },
+        {
+          "file": "metrics.go",
+          "find": "\t_ = json.NewEncoder(w).Encode(l.Stats())",
+          "replace": "\t_ = json.NewEncoder(w).Encode(len(l.buckets))"
+        }
+      ],
+      "item": "Stats must report"
+    }
+  ]
+}

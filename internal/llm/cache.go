@@ -111,6 +111,7 @@ func loadCached(store *cache.Store, key string, index codeindex.Index, specItems
 		return nil, false
 	}
 	report.Meta.Cached = true
+	report.Meta.Usage = nil // no call was made
 	return report, true
 }
 

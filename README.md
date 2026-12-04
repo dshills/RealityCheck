@@ -274,6 +274,22 @@ through the follow-up and fill steps above; `meta.response_truncated` is set and
 stderr suggests raising `--max-tokens`. A response cut off before drift and
 violations are complete is never trusted and goes through JSON repair instead.
 
+### Usage and cost
+
+`meta.usage` reports what the run's model calls consumed: `calls`, `input_tokens`
+(cached prompt tokens included), `output_tokens` (hidden reasoning included),
+and `cost_usd` when the provider reports a charge. OpenRouter does, so with
+`--provider openrouter` the cost is the actual charge; other providers report
+tokens only. A cached result has no `usage`, since no call was made.
+
+### Choosing a model
+
+`eval/` holds a corpus of small projects with seeded drift, violations, and
+gaps, and `cmd/realitycheck-eval` measures how well a model finds them and how
+often it raises false alarms on the matching code. See
+[eval/README.md](eval/README.md) for how to run it and for a comparison of
+OpenRouter models.
+
 ### Exit codes
 
 | Code | Meaning |
