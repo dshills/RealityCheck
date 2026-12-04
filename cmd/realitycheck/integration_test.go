@@ -762,3 +762,11 @@ func TestIntegration_ChangedOnly(t *testing.T) {
 		t.Errorf("prompt should list only store.go as changed:\n%s", rec.prompts[0])
 	}
 }
+
+func TestIntegration_InvalidIncludeSource(t *testing.T) {
+	f := baseFlags(t, "aligned")
+	f.includeSource = "everything"
+	if code := exitCode(runCheck(context.Background(), f)); code != exitCodeBadInput {
+		t.Errorf("exit %d, want %d", code, exitCodeBadInput)
+	}
+}

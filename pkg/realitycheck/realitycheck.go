@@ -91,6 +91,15 @@ type CheckOptions struct {
 	// CLI's --include-tests=false. IgnorePatterns uses the same glob rules
 	// as the CLI's --ignore.
 	ExcludeTests bool
+	// ExcludeDocComments leaves Go doc comment summaries out of the code
+	// inventory, like the CLI's --doc-comments=false, so the model sees
+	// only names and signatures.
+	ExcludeDocComments bool
+	// IncludeSource is "cited" to run the CLI's --include-source=cited pass:
+	// the source of the Go declarations cited by CRITICAL findings is sent
+	// in one more model call, which confirms or withdraws each finding.
+	// Empty or "none" sends no source. Any other value is an input error.
+	IncludeSource string
 	// CacheDir enables the result cache in that directory: a run whose
 	// prompts, options, code index, and tool build match an earlier
 	// complete run returns its result without an LLM call, with
@@ -181,8 +190,9 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		scope.Phase = ph.String()
 	}
 	index, err := codeindex.BuildWithOptions(codeRoot, codeindex.Options{
-		Ignore:       opts.IgnorePatterns,
-		ExcludeTests: opts.ExcludeTests,
+		Ignore:             opts.IgnorePatterns,
+		ExcludeTests:       opts.ExcludeTests,
+		ExcludeDocComments: opts.ExcludeDocComments,
 	})
 	if err != nil {
 		return nil, appError(ErrorInput, fmt.Errorf("build code index: %w", err))
@@ -209,6 +219,14 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		Debug:            opts.Debug,
 		StructuredOutput: !opts.DisableStructuredOutput,
 		Scope:            scope,
+		SourceRoot:       codeRoot,
+	}
+	switch strings.ToLower(opts.IncludeSource) {
+	case "", "none":
+	case "cited":
+		llmOpts.IncludeSource = true
+	default:
+		return nil, appError(ErrorInput, fmt.Errorf("include source %q is not valid (none or cited)", opts.IncludeSource))
 	}
 	if opts.CacheDir != "" {
 		store, err := cache.Open(opts.CacheDir)

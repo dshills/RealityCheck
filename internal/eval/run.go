@@ -27,8 +27,10 @@ type Config struct {
 	Parallel  int
 	Timeout   time.Duration // per check
 	MaxTokens int
-	OutDir    string
-	Log       io.Writer
+	// IncludeSource is passed to CheckOptions.IncludeSource ("cited" or "").
+	IncludeSource string
+	OutDir        string
+	Log           io.Writer
 	// Check runs one check; nil means realitycheck.Check. Tests replace it.
 	Check func(context.Context, realitycheck.CheckOptions) (*realitycheck.CheckResult, error)
 }
@@ -181,6 +183,7 @@ func runOne(ctx context.Context, cfg Config, j job) (Result, error) {
 	if cfg.MaxTokens > 0 {
 		opts.MaxTokens = cfg.MaxTokens
 	}
+	opts.IncludeSource = cfg.IncludeSource
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)

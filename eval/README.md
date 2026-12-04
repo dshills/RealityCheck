@@ -98,6 +98,21 @@ The clean-run false alarms were read before these figures were written down. Alm
 
 With 12 clean runs per model, a difference of one or two flagged runs is within noise. The results directories were not kept; rerun a model with `go run ./cmd/realitycheck-eval --provider openrouter --models <id>`. The whole comparison, calibration runs included, cost about $4.50.
 
+## Doc comments, imports, and source verification
+
+On 2026-12-04 the eval was rerun after the inventory gained Go imports and the first sentence of exported doc comments (IMPROVEMENTS.md item 13), with four models. The first try raised DeepSeek's false alarms on clean code from 3 to 8 of 12 runs: it reasoned from what the imports lacked ("imports only errors and sync, so it cannot generate IDs"). A prompt rule now says that what the inventory does not show is never drift or a violation: a requirement with no code is NOT_IMPLEMENTED, and code whose details cannot be seen is PARTIAL or UNCLEAR. A first wording of that rule made `gpt-6.1-sol` mark missing features UNCLEAR (8 of 24 gaps found); the final wording separates the two cases. With it:
+
+| Model | Defects found | Violations rated CRITICAL | Clean runs flagged | False gaps per clean run | Expected verdict |
+|---|---|---|---|---|---|
+| `anthropic/claude-sonnet-5.5` | 72/72 (was 71) | 24/24 (was 21) | 0/12 (was 0) | 2.6 (was 1.7) | 24/24 (was 24) |
+| `openai/gpt-6.1-sol` | 72/72 (was 72) | 19/24 (was 19) | 0/12 (was 0) | 5.2 (was 6.8) | 24/24 (was 23) |
+| `deepseek/deepseek-v4.1-flash` | 70/72 (was 72) | 24/24 (was 24) | 1/12 (was 3) | 1.8 (was 2.3) | 23/24 (was 21) |
+| `anthropic/claude-haiku-5.5` | 71/72 (was 71) | 22/24 (was 20) | 0/12 (was 2) | 2.9 (was 2.3) | 24/24 (was 23) |
+
+The same changes took `qwen/qwen3.8-flash` from 10 of 12 clean runs flagged to 1 of 12 (measured in the source-verification run below), though it still averaged 87 seconds a check.
+
+`--include-source=cited` was measured with Sonnet, DeepSeek, and Qwen. None of them raised a CRITICAL finding on clean code, so on this corpus the pass can only lose real findings, and with its first prompt it did: Sonnet withdrew a Redis violation because the seeded constructor dials Redis but keeps state in memory (the description was wrong, the violation real) and a refund drift finding because the seeded `Refund` is a stub. The prompt now keeps a violation that breaks the requirement in any way and a drift finding whose declaration offers the capability even as a stub. Rerun on `orders` and `ratelimit`, Sonnet and DeepSeek withdrew nothing and found 36 of 36 defects each; a direct test with one true and one refuted CRITICAL finding showed both models keeping the true one and withdrawing the refuted one. Each verified run costs one more call, about 10% more on Sonnet.
+
 ## Adding a case
 
 1. Write `testdata/NAME/SPEC.md`, `PLAN.md`, and `code/`, so that the code implements the spec and plan and nothing else. Keep every behavior the spec asks for visible in a name or signature.

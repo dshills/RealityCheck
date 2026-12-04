@@ -290,6 +290,8 @@ func agentWarnings(m schema.Meta, since string) []string {
 	}
 	if m.InventorySignaturesOmitted {
 		w = append(w, "Go signatures were omitted to fit the inventory limit")
+	} else if m.InventoryDocsOmitted {
+		w = append(w, "Go doc comments were omitted to fit the inventory limit")
 	}
 	return w
 }

@@ -30,6 +30,13 @@ type SymbolEntry struct {
 	Path      string // relative file path
 	Symbol    string // extracted symbol name
 	Signature string // declaration without body, e.g. "func (s *Store) Set(key, value string)"; Go only, else empty
+	Doc       string // first sentence of an exported Go declaration's doc comment; empty otherwise
+}
+
+// ImportEntry lists the packages a Go file imports.
+type ImportEntry struct {
+	Path     string   // relative file path
+	Packages []string // import paths, in source order
 }
 
 // TestEntry is a named test function extracted from a test file.
@@ -51,6 +58,7 @@ type Index struct {
 	Tests               []TestEntry
 	DependencyManifests []ManifestEntry
 	ConfigFiles         []string // relative paths only; content not included
+	Imports             []ImportEntry
 }
 
 // maxFileSize is the maximum file size to read for symbol extraction.
@@ -224,6 +232,9 @@ type Options struct {
 	Ignore []string
 	// ExcludeTests leaves test files and test functions out of the index.
 	ExcludeTests bool
+	// ExcludeDocComments leaves Go doc comment summaries out of the index,
+	// so the inventory holds only names and signatures.
+	ExcludeDocComments bool
 	// NoGit walks the directory even inside a Git work tree, so .gitignore
 	// is not applied.
 	NoGit bool
@@ -277,7 +288,7 @@ func BuildWithOptions(root string, opts Options) (Index, error) {
 		if excluded(rel, opts) || !dirs.realDirs(rel) {
 			continue
 		}
-		indexFile(&idx, root, rel)
+		indexFile(&idx, root, rel, opts)
 	}
 	return idx, nil
 }
@@ -450,7 +461,7 @@ func matchesIgnore(rel string, patterns []string) bool {
 // indexFile adds one file to idx. rel is a slash path relative to root.
 // Non-regular files (symlinks, devices, files Git lists but that no longer
 // exist) are skipped, as are binary files detected by content.
-func indexFile(idx *Index, root, rel string) {
+func indexFile(idx *Index, root, rel string, opts Options) {
 	full := filepath.Join(root, filepath.FromSlash(rel))
 	info, err := os.Lstat(full)
 	if err != nil || !info.Mode().IsRegular() {
@@ -502,8 +513,11 @@ func indexFile(idx *Index, root, rel string) {
 		return
 	}
 	if ext == ".go" {
-		if decls, ok := goDeclarations(relPath, content); ok {
+		if decls, imports, ok := goDeclarations(relPath, content, !opts.ExcludeDocComments); ok {
 			idx.Symbols = append(idx.Symbols, decls...)
+			if len(imports) > 0 {
+				idx.Imports = append(idx.Imports, ImportEntry{Path: relPath, Packages: imports})
+			}
 			return
 		}
 		// Unparseable Go falls through to the regex extractor: names only.

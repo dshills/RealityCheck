@@ -233,12 +233,14 @@ this repo on gpt-6.1-sol: full run 186 plan steps, 477 s, agent report 25 KB;
 
 ### 13. Richer evidence without sending source
 **Accuracy**
-**Status: signatures done.** Go functions, methods, and types are listed with
-their `go/parser` declaration signatures; on a names-only inventory gpt-6.1-sol
-could not confirm receivers and left plan steps PARTIAL. Imports, doc comments,
-and `--include-source=cited` are still open. With item 10's grouping, the
-inventory with signatures is 24.2 KB on this repo (80 KB cap), and it falls
-back to names before dropping symbols.
+**Status: done.** Go functions, methods, and types are listed with their
+`go/parser` signatures, each Go file with its imports, and exported
+declarations with the first sentence of their doc comment
+(`--doc-comments=false` drops these). `--include-source=cited` verifies
+CRITICAL findings against the source they cite. Measured in eval/README.md:
+with an added prompt rule that absence is a coverage question, every
+measured model's false alarms on clean code fell or held and Sonnet found
+72/72; verification, after its prompt was corrected, withdrew no real defect.
 - Go: use `go/parser` for signatures, receiver types, exported doc comments, and
   the import list per file. Cost is small and the privacy promise ("no raw code
   to the LLM") still holds.

@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -15,31 +16,105 @@ import (
 const maxSignatureLen = 160
 
 // goDeclarations extracts the top-level functions, methods, and types of a
-// Go file with their declaration signatures: no bodies, no comments, and
-// no struct fields or interface methods. ok is false when the file does not
-// parse; callers then fall back to the regex extractor.
-func goDeclarations(path, content string) (entries []SymbolEntry, ok bool) {
+// Go file with their declaration signatures (no bodies, comments, struct
+// fields, or interface methods), and the file's import paths. With docs,
+// each exported declaration also carries the first sentence of its doc
+// comment. ok is false when the file does not parse; callers then fall
+// back to the regex extractor.
+func goDeclarations(path, content string, docs bool) (entries []SymbolEntry, imports []string, ok bool) {
 	fset := token.NewFileSet()
-	// Comments are not parsed, so none can leak into a signature.
-	file, err := parser.ParseFile(fset, "", content, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, false
+	mode := parser.SkipObjectResolution
+	if docs {
+		mode |= parser.ParseComments
 	}
-	for _, decl := range file.Decls {
-		switch d := decl.(type) {
+	file, err := parser.ParseFile(fset, "", content, mode)
+	if err != nil {
+		return nil, nil, false
+	}
+	for _, im := range file.Imports {
+		if p, err := strconv.Unquote(im.Path.Value); err == nil {
+			imports = append(imports, p)
+		}
+	}
+	// Read the doc summaries, then drop every comment from the tree so none
+	// can be printed inside a signature (a field's trailing comment would
+	// be).
+	type decl struct {
+		name, doc string
+		node      ast.Node
+	}
+	var decls []decl
+	for _, d := range file.Decls {
+		switch d := d.(type) {
 		case *ast.FuncDecl:
-			entries = append(entries, SymbolEntry{Path: path, Symbol: d.Name.Name, Signature: funcSignature(fset, d)})
+			decls = append(decls, decl{d.Name.Name, docSummary(d.Name.Name, d.Doc), d})
 		case *ast.GenDecl:
 			if d.Tok != token.TYPE {
 				continue
 			}
 			for _, spec := range d.Specs {
 				ts := spec.(*ast.TypeSpec)
-				entries = append(entries, SymbolEntry{Path: path, Symbol: ts.Name.Name, Signature: typeSignature(fset, ts)})
+				doc := ts.Doc
+				if doc == nil && len(d.Specs) == 1 {
+					doc = d.Doc // "// Store keeps ...\ntype Store struct" attaches to the GenDecl
+				}
+				decls = append(decls, decl{ts.Name.Name, docSummary(ts.Name.Name, doc), ts})
 			}
 		}
 	}
-	return entries, true
+	stripComments(file)
+	for _, d := range decls {
+		e := SymbolEntry{Path: path, Symbol: d.name}
+		switch n := d.node.(type) {
+		case *ast.FuncDecl:
+			e.Signature = funcSignature(fset, n)
+		case *ast.TypeSpec:
+			e.Signature = typeSignature(fset, n)
+		}
+		if docs {
+			e.Doc = d.doc
+		}
+		entries = append(entries, e)
+	}
+	return entries, imports, true
+}
+
+// docSummary is the first sentence of an exported declaration's doc
+// comment, whitespace collapsed and capped like a signature; "" for an
+// unexported name or no comment.
+func docSummary(name string, cg *ast.CommentGroup) string {
+	if cg == nil || !ast.IsExported(name) {
+		return ""
+	}
+	text := strings.Join(strings.Fields(cg.Text()), " ")
+	if i := strings.Index(text, ". "); i >= 0 {
+		text = text[:i+1]
+	}
+	return capSignature(text)
+}
+
+// stripComments removes every comment from file, so that printing any of
+// its nodes cannot emit one.
+func stripComments(file *ast.File) {
+	file.Comments = nil
+	file.Doc = nil
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch t := n.(type) {
+		case *ast.Field:
+			t.Doc, t.Comment = nil, nil
+		case *ast.FuncDecl:
+			t.Doc = nil
+		case *ast.GenDecl:
+			t.Doc = nil
+		case *ast.TypeSpec:
+			t.Doc, t.Comment = nil, nil
+		case *ast.ValueSpec:
+			t.Doc, t.Comment = nil, nil
+		case *ast.ImportSpec:
+			t.Doc, t.Comment = nil, nil
+		}
+		return true
+	})
 }
 
 // funcSignature renders a function or method without its body, for example

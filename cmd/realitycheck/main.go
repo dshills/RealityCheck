@@ -89,6 +89,8 @@ type checkFlags struct {
 	allItems          bool
 	ignore            []string
 	includeTests      bool
+	docComments       bool
+	includeSource     string
 	verbose           bool
 	debug             bool
 	noCache           bool
@@ -147,6 +149,8 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
 	cmd.Flags().StringSliceVar(&f.ignore, "ignore", nil, "glob of paths to leave out of the code inventory; repeatable or comma-separated. Without \"/\" it matches any directory or file name (\"generated\", \"*.pb.go\"); with \"/\" it matches a path from the code root (\"internal/gen\") (env: REALITYCHECK_IGNORE)")
 	cmd.Flags().BoolVar(&f.includeTests, "include-tests", true, "include test files and test functions in the code inventory (env: REALITYCHECK_INCLUDE_TESTS)")
+	cmd.Flags().StringVar(&f.includeSource, "include-source", "none", "none, or cited: send the source of the Go declarations that CRITICAL findings cite in one more model call, which confirms or withdraws each finding. Sends source code to the provider (env: REALITYCHECK_INCLUDE_SOURCE)")
+	cmd.Flags().BoolVar(&f.docComments, "doc-comments", true, "include the first sentence of exported Go declarations' doc comments in the code inventory; false sends only names and signatures (env: REALITYCHECK_DOC_COMMENTS)")
 	cmd.Flags().BoolVar(&f.allItems, "all-items", false, "require coverage for every parsed item, not only requirements and plan steps (env: REALITYCHECK_ALL_ITEMS)")
 	cmd.Flags().BoolVar(&f.verbose, "verbose", false, "print execution trace to stderr")
 	cmd.Flags().BoolVar(&f.debug, "debug", false, "dump assembled prompt to stderr")
@@ -173,6 +177,8 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_ALL_ITEMS           --all-items (true/1/yes to enable)
 //	REALITYCHECK_IGNORE              --ignore (comma-separated globs)
 //	REALITYCHECK_INCLUDE_TESTS       --include-tests (false/0/no to disable)
+//	REALITYCHECK_DOC_COMMENTS        --doc-comments (false/0/no to disable)
+//	REALITYCHECK_INCLUDE_SOURCE      --include-source (none or cited)
 //	REALITYCHECK_NO_CACHE            --no-cache (true/1/yes to enable)
 //	REALITYCHECK_PHASE               --phase
 //	REALITYCHECK_SINCE               --since
@@ -193,6 +199,7 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr("severity-threshold", &f.severityThreshold, "REALITYCHECK_SEVERITY_THRESHOLD")
 	envStr("phase", &f.phase, "REALITYCHECK_PHASE")
 	envStr("since", &f.since, "REALITYCHECK_SINCE")
+	envStr("include-source", &f.includeSource, "REALITYCHECK_INCLUDE_SOURCE")
 
 	if !cmd.Flags().Changed("temperature") {
 		if v := os.Getenv("REALITYCHECK_LLM_TEMPERATURE"); v != "" {
@@ -223,6 +230,7 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envBool("structured-output", &f.structuredOutput, "REALITYCHECK_STRUCTURED_OUTPUT")
 	envBool("all-items", &f.allItems, "REALITYCHECK_ALL_ITEMS")
 	envBool("include-tests", &f.includeTests, "REALITYCHECK_INCLUDE_TESTS")
+	envBool("doc-comments", &f.docComments, "REALITYCHECK_DOC_COMMENTS")
 	envBool("no-cache", &f.noCache, "REALITYCHECK_NO_CACHE")
 	envBool("changed-only", &f.changedOnly, "REALITYCHECK_CHANGED_ONLY")
 	if !cmd.Flags().Changed("ignore") {
@@ -275,6 +283,14 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		if verdict.VerdictOrdinal(schema.Verdict(f.failOn)) < 0 {
 			return &exitError{exitCodeBadInput, fmt.Sprintf("error: --fail-on value %q is not a valid verdict", f.failOn)}
 		}
+	}
+	switch strings.ToLower(f.includeSource) {
+	case "", "none":
+		f.includeSource = "none"
+	case "cited":
+		f.includeSource = "cited"
+	default:
+		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --include-source value %q is not valid (none or cited)", f.includeSource)}
 	}
 	if f.changedOnly {
 		if f.since != "" {
@@ -337,8 +353,9 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	// Step 4: Build code index.
 	logVerbose("building code index")
 	idx, err := codeindex.BuildWithOptions(f.codeRoot, codeindex.Options{
-		Ignore:       f.ignore,
-		ExcludeTests: !f.includeTests,
+		Ignore:             f.ignore,
+		ExcludeTests:       !f.includeTests,
+		ExcludeDocComments: !f.docComments,
 	})
 	if err != nil {
 		return &exitError{exitCodeBadInput, fmt.Sprintf("error: build code index: %v", err)}
@@ -372,6 +389,8 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		Debug:            f.debug,
 		StructuredOutput: f.structuredOutput,
 		Scope:            scope,
+		IncludeSource:    f.includeSource == "cited",
+		SourceRoot:       f.codeRoot,
 		Warnf: func(format string, args ...any) {
 			if f.verbose || f.debug {
 				fmt.Fprintf(os.Stderr, "warning: "+format+"\n", args...)

@@ -38,6 +38,14 @@ func cacheKey(sysPrompt, userPrompt string, index codeindex.Index, opts Options)
 	if err != nil {
 		return ""
 	}
+	// With source verification the result also depends on function
+	// bodies, which the index does not hold.
+	source := ""
+	if opts.IncludeSource {
+		if source = sourceDigest(opts.SourceRoot, index); source == "" {
+			return ""
+		}
+	}
 	return cache.Key(
 		cacheFormat, tool,
 		opts.Provider, opts.Model,
@@ -46,6 +54,7 @@ func cacheKey(sysPrompt, userPrompt string, index codeindex.Index, opts Options)
 		strconv.FormatBool(opts.StructuredOutput),
 		strconv.FormatBool(opts.Strict),
 		sysPrompt, userPrompt, string(indexJSON),
+		strconv.FormatBool(opts.IncludeSource), source,
 	)
 }
 

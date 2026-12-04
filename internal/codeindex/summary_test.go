@@ -33,7 +33,7 @@ func TestSymbolLines_MixedSignatureGroup(t *testing.T) {
 	got := symbolLines([]SymbolEntry{
 		{Path: "x.go", Symbol: "Plain"},
 		{Path: "x.go", Symbol: "Get", Signature: "func Get() int"},
-	}, true)
+	}, detailSignatures, nil)
 	if want := "  x.go:\n    Plain\n    func Get() int\n"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -249,5 +249,54 @@ func TestSections_ManifestLinesHaveNoPhantoms(t *testing.T) {
 	}
 	if want := 5; len(s.manifestLines) != want { // header, 3 content lines, blank separator
 		t.Errorf("got %d lines, want %d: %q", len(s.manifestLines), want, s.manifestLines)
+	}
+}
+
+func TestSymbolLines_ImportsAndDocs(t *testing.T) {
+	syms := []SymbolEntry{
+		{Path: "srv.go", Symbol: "Serve", Signature: "func Serve(addr string) error", Doc: "Serve listens on addr."},
+		{Path: "srv.go", Symbol: "helper", Signature: "func helper()"},
+	}
+	imports := map[string][]string{"srv.go": {"net/http", "database/sql"}}
+	full := symbolLines(syms, detailFull, imports)
+	if want := "  srv.go:\n    imports: net/http, database/sql\n    func Serve(addr string) error  // Serve listens on addr.\n    func helper()\n"; full != want {
+		t.Errorf("full:\n%q\nwant\n%q", full, want)
+	}
+	if sigs := symbolLines(syms, detailSignatures, imports); strings.Contains(sigs, "//") || !strings.Contains(sigs, "imports: net/http") {
+		t.Errorf("signatures level keeps imports and drops docs:\n%s", sigs)
+	}
+	if names := symbolLines(syms, detailNames, imports); names != "  srv.go: Serve, helper\n" {
+		t.Errorf("names level = %q", names)
+	}
+}
+
+func TestRender_DropsDocsBeforeSignatures(t *testing.T) {
+	// Signatures fit within the limit; signatures with docs do not.
+	doc := strings.Repeat("d", 150)
+	n := maxSummaryBytes / 120
+	var symbols []SymbolEntry
+	for i := 0; i < n; i++ {
+		symbols = append(symbols, SymbolEntry{Path: "big.go", Symbol: "M", Signature: "func M()", Doc: doc})
+	}
+	r := Index{Files: []FileEntry{{Path: "big.go", Language: "Go"}}, Symbols: symbols}.Render()
+	if !r.DocsOmitted || r.SignaturesOmitted || r.SymbolsOmitted != 0 {
+		t.Errorf("want only docs omitted, got docs=%v sigs=%v symbols=%d", r.DocsOmitted, r.SignaturesOmitted, r.SymbolsOmitted)
+	}
+	if !strings.Contains(r.Text, docsOmittedNotice) || strings.Contains(r.Text, doc) || strings.Count(r.Text, "func M()") != n {
+		t.Error("expected every signature, no docs, and the docs notice")
+	}
+	if len(r.Text) > maxSummaryBytes {
+		t.Errorf("summary %d bytes exceeds limit %d", len(r.Text), maxSummaryBytes)
+	}
+}
+
+func TestRender_ImportOnlyFile(t *testing.T) {
+	idx := Index{
+		Files:   []FileEntry{{Path: "drivers.go", Language: "Go"}, {Path: "a.go", Language: "Go"}},
+		Symbols: []SymbolEntry{{Path: "a.go", Symbol: "A", Signature: "func A()"}},
+		Imports: []ImportEntry{{Path: "drivers.go", Packages: []string{"github.com/lib/pq"}}},
+	}
+	if r := idx.Render(); !strings.Contains(r.Text, "  drivers.go:\n    imports: github.com/lib/pq\n") {
+		t.Errorf("an import-only file should be listed:\n%s", r.Text)
 	}
 }

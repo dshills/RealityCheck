@@ -81,6 +81,8 @@ realitycheck check [path] [flags]
 --all-items                Require coverage for every parsed item, not only requirements and plan steps
 --ignore <glob>            Leave paths out of the code inventory (repeatable, comma-separated)
 --include-tests=false      Leave test files and test functions out of the code inventory
+--doc-comments=false       Leave Go doc comments out of the code inventory (names and signatures only)
+--include-source=cited     Verify CRITICAL findings against the source they cite (sends source; see below)
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
 --phase <n|name>           Check one plan phase; see "Scoped checks"
@@ -383,8 +385,8 @@ Profiles modulate how the LLM interprets the spec and plan.
 - Missing evidence → absent
 - WARN drift → CRITICAL, INFO drift → WARN
 
-Without `--strict`, the model is told that the inventory holds names and Go
-signatures, not source, and to judge behavior from them: a `Set` method in a read-only service
+Without `--strict`, the model is told that the inventory holds names, Go
+signatures, imports, and doc comment summaries, not source, and to judge behavior from them: a `Set` method in a read-only service
 is reported as a violation, cited with `MEDIUM` confidence. Strict mode drops
 that rule, so behavior a name only implies counts as missing evidence.
 
@@ -408,11 +410,43 @@ internal/render/      JSON and Markdown renderers
 ```
 
 Supported languages: Go, JavaScript/TypeScript, Python, Rust. Go files are
-parsed with `go/parser`, and each function, method, and type is listed with its
-declaration signature (`func (s *Store) Set(key, value string)`,
-`type Store struct`): no bodies, struct fields, interface methods, or comments.
-A Go file that does not parse, and the other languages, use regex extraction
-and list names only.
+parsed with `go/parser`. Each Go file is listed with its imports, and each
+function, method, and type with its declaration signature
+(`func (s *Store) Set(key, value string)`, `type Store struct`) and, for an
+exported declaration, the first sentence of its doc comment, capped at 160
+characters:
+
+```
+  store.go:
+    imports: database/sql, net/http
+    func (s *Store) Save(conn *sql.DB, w http.ResponseWriter)  // Save writes a note to the database and returns its ID.
+```
+
+No function bodies, struct fields, interface methods, or other comments are
+sent. `--doc-comments=false` leaves the doc comments out too. Imports are what
+the `strict-api` and `data-pipeline` profiles need to see an HTTP client or a
+database. A Go file that does not parse, and the other languages, use regex
+extraction and list names only.
+
+### Verifying findings against source
+
+RealityCheck never sends source by default, so a CRITICAL finding rests on
+names, signatures, and doc comments. `--include-source=cited` adds one model
+call after the analysis: it sends the source of the Go declarations that each
+CRITICAL drift finding and violation cites (at most 6 KB a declaration and
+24 KB in all). A violation stands if the code breaks the requirement in any way,
+even differently from the finding's description, and a drift finding stands if
+the cited declaration offers the objected-to capability, even as a stub; the
+model withdraws a finding only when the source shows it is wrong. Withdrawn
+findings are dropped; `meta.findings_verified` and
+`meta.findings_withdrawn` count them, and `--verbose` prints each withdrawal's
+reason. A finding whose cited code cannot be shown (another language, or a
+symbol that is not declared) stays as it is, and if the call fails every
+finding stays. A finding is verified only when every declaration it cites can
+be shown whole, unambiguously, and from inside the code root; otherwise it
+stays unverified. This sends function bodies to the provider, which is why it is
+off unless asked for. With it on, the result cache also keys on the content of
+every Go file, since a changed body can change the outcome.
 
 ### Code inventory
 
@@ -438,7 +472,8 @@ directory with more than 8 Markdown or unclassified files lists them as counts
 by extension (`docs/ (14 .md, 2 .txt)`), and `go.mod` is sent without its
 `// indirect` requirements. On this repository that is about 24 KB.
 
-The inventory is capped at 80 KB. Past that, Go symbols are listed by name only
+The inventory is capped at 80 KB. Past that, Go doc comments are dropped first
+(`meta.inventory_docs_omitted`), then Go symbols are listed by name only
 (`meta.inventory_signatures_omitted`). If names still do not fit, each section
 keeps as many whole entries as fit its budget: a quarter of the cap each for
 the file tree and the tests, an eighth for manifests, a sixteenth for the
@@ -475,6 +510,6 @@ go vet ./...
 ## Security & Privacy
 
 - No telemetry emitted by default
-- Raw code is **never** sent to the LLM — only file paths, symbol names, Go declaration signatures (no bodies or comments), and dependency manifest text
+- Raw code is **never** sent to the LLM by default — only file paths, symbol names, Go declaration signatures and imports, the first sentence of exported Go doc comments (`--doc-comments=false` drops these), and dependency manifest text. `--include-source=cited` is the one exception: it sends the bodies of the Go declarations that CRITICAL findings cite, and only when asked for
 - `--debug` prints the assembled prompt to stderr (no redaction needed since code content is absent)
 - Cached results hold the model's findings (descriptions, evidence paths and symbols), never source; the cache directory is kept `0700` (an existing permissive one is tightened, or caching is disabled) and entries are `0600`

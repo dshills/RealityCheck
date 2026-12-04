@@ -36,7 +36,10 @@ const (
 	symbolSectionHeader = "\n=== Symbols ===\n"
 	// signaturesOmittedNotice tells the model why Go symbols appear without
 	// signatures when the signature listing did not fit.
-	signaturesOmittedNotice = "[SIGNATURES OMITTED: symbols listed by name only to fit context limit]\n"
+	signaturesOmittedNotice = "[SIGNATURES OMITTED: symbols listed by name only, without signatures or imports, to fit context limit]\n"
+	// docsOmittedNotice says why Go declarations appear without doc
+	// comment summaries.
+	docsOmittedNotice = "[DOC COMMENTS OMITTED: declarations listed without doc comments to fit context limit]\n"
 	symbolsNotice           = "[TRUNCATED: %d symbols omitted to fit context limit]\n"
 	filesNotice             = "  [TRUNCATED: %d file tree entries omitted to fit context limit]\n"
 	testsNotice             = "  [TRUNCATED: %d tests omitted to fit context limit]\n"
@@ -48,7 +51,10 @@ const (
 // it to fit within maxSummaryBytes.
 type Rendered struct {
 	Text string
-	// SignaturesOmitted is true when Go symbols are listed by name only.
+	// DocsOmitted is true when Go doc comment summaries were left out.
+	DocsOmitted bool
+	// SignaturesOmitted is true when Go symbols are listed by name only,
+	// without signatures or imports.
 	SignaturesOmitted bool
 	// Entries dropped entirely. FilesOmitted counts file tree entries (a
 	// collapsed directory is one entry) and config files.
@@ -76,25 +82,38 @@ func (idx Index) Summary() string { return idx.Render().Text }
 func (idx Index) Render() Rendered {
 	sections := idx.sections()
 	head := sections.join() + symbolSectionHeader
+	imports := map[string][]string{}
+	for _, im := range idx.Imports {
+		imports[im.Path] = im.Packages
+	}
 
-	full := head + symbolLines(idx.Symbols, true)
+	full := head + symbolLines(idx.Symbols, detailFull, imports) + importOnlyLines(idx)
 	if len(full) <= maxSummaryBytes {
 		return Rendered{Text: full}
 	}
 
-	hasSigs := false
-	for _, s := range idx.Symbols {
-		if s.Signature != "" {
-			hasSigs = true
-			break
+	hasDocs := slices.ContainsFunc(idx.Symbols, func(s SymbolEntry) bool { return s.Doc != "" })
+	if hasDocs {
+		noDocs := head + symbolLines(idx.Symbols, detailSignatures, imports) + importOnlyLines(idx) + docsOmittedNotice
+		if len(noDocs) <= maxSummaryBytes {
+			fmt.Fprintf(os.Stderr,
+				"codeindex: WARNING: doc comments omitted to fit context limit (%d chars with them > %d limit)\n",
+				len(full), maxSummaryBytes)
+			return Rendered{Text: noDocs, DocsOmitted: true}
 		}
 	}
+
+	// Names only also drops imports, so their presence counts as signatures.
+	hasSigs := len(idx.Imports) > 0 || slices.ContainsFunc(idx.Symbols, func(s SymbolEntry) bool { return s.Signature != "" })
 	sigNotice := ""
 	if hasSigs {
 		sigNotice = signaturesOmittedNotice
 	}
-	r := Rendered{SignaturesOmitted: hasSigs}
-	names := head + symbolLines(idx.Symbols, false) + sigNotice
+	if hasDocs {
+		sigNotice += docsOmittedNotice
+	}
+	r := Rendered{SignaturesOmitted: hasSigs, DocsOmitted: hasDocs}
+	names := head + symbolLines(idx.Symbols, detailNames, nil) + sigNotice
 	if len(names) <= maxSummaryBytes {
 		fmt.Fprintf(os.Stderr,
 			"codeindex: WARNING: signatures omitted to fit context limit (%d chars with signatures > %d limit)\n",
@@ -118,7 +137,7 @@ func (idx Index) Render() Rendered {
 	head = sections.join() + symbolSectionHeader
 	var symbols string
 	symbols, r.SymbolsOmitted = keepPrefix(len(idx.Symbols), maxSummaryBytes-len(head)-len(sigNotice), symbolsNotice,
-		func(k int) string { return symbolLines(idx.Symbols[:k], false) })
+		func(k int) string { return symbolLines(idx.Symbols[:k], detailNames, nil) })
 	r.Text = head + symbols + sigNotice
 	fmt.Fprintf(os.Stderr,
 		"codeindex: WARNING: summary truncated: %d symbols, %d tests, %d files omitted (total %d chars > %d limit)\n",
@@ -182,10 +201,22 @@ func (s sections) join() string {
 	return sb.String()
 }
 
-// symbolLines lists symbols grouped by file. With signatures, a file whose
-// symbols carry them gets one indented declaration per line; otherwise a
-// file's names share one line: "  path: a, b, c".
-func symbolLines(symbols []SymbolEntry, withSigs bool) string {
+// detail is how much symbolLines shows of each symbol.
+type detail int
+
+const (
+	detailNames      detail = iota // names only, a file per line
+	detailSignatures               // Go signatures and imports
+	detailFull                     // Go signatures, imports, and doc summaries
+)
+
+// symbolLines lists symbols grouped by file. Above detailNames, a file
+// whose symbols carry signatures gets an imports line, when it has
+// imports, and one indented declaration per line, followed at detailFull
+// by its doc summary ("  // ..."); otherwise a file's names share one
+// line: "  path: a, b, c".
+func symbolLines(symbols []SymbolEntry, level detail, imports map[string][]string) string {
+	withSigs := level >= detailSignatures
 	var sb strings.Builder
 	for start := 0; start < len(symbols); {
 		end := start + 1
@@ -195,10 +226,16 @@ func symbolLines(symbols []SymbolEntry, withSigs bool) string {
 		group := symbols[start:end]
 		if withSigs && slices.ContainsFunc(group, func(s SymbolEntry) bool { return s.Signature != "" }) {
 			fmt.Fprintf(&sb, "  %s:\n", group[0].Path)
+			if pkgs := imports[group[0].Path]; len(pkgs) > 0 {
+				fmt.Fprintf(&sb, "    imports: %s\n", strings.Join(pkgs, ", "))
+			}
 			for _, s := range group {
 				sig := s.Signature
 				if sig == "" {
 					sig = s.Symbol
+				}
+				if level == detailFull && s.Doc != "" {
+					sig += "  // " + s.Doc
 				}
 				fmt.Fprintf(&sb, "    %s\n", sig)
 			}
@@ -210,6 +247,23 @@ func symbolLines(symbols []SymbolEntry, withSigs bool) string {
 			fmt.Fprintf(&sb, "  %s: %s\n", group[0].Path, strings.Join(names, ", "))
 		}
 		start = end
+	}
+	return sb.String()
+}
+
+// importOnlyLines lists the Go files that import packages but declare
+// nothing (a blank import that registers a driver, say), which symbolLines,
+// grouping by symbol, would otherwise leave out.
+func importOnlyLines(idx Index) string {
+	declares := map[string]bool{}
+	for _, s := range idx.Symbols {
+		declares[s.Path] = true
+	}
+	var sb strings.Builder
+	for _, im := range idx.Imports {
+		if !declares[im.Path] {
+			fmt.Fprintf(&sb, "  %s:\n    imports: %s\n", im.Path, strings.Join(im.Packages, ", "))
+		}
 	}
 	return sb.String()
 }

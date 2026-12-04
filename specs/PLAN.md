@@ -41,7 +41,7 @@ Types to define:
 
 PartialReport is the return type of internal/llm.Analyze. It contains only the fields the LLM populates. The CLI merges it with locally computed fields (score, verdict, counts, input metadata) to produce the final Report.
 
-Meta holds model, temperature, coverage_complete, unevaluated_count, response_truncated, inventory_signatures_omitted, inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted, usage, findings_out_of_scope, and cached (SPEC §10). Input also holds phase and since, omitted when empty (Step 26). Every field except model, temperature, and coverage_complete is omitted from JSON when false or 0.
+Meta holds model, temperature, coverage_complete, unevaluated_count, response_truncated, inventory_signatures_omitted, inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted, inventory_docs_omitted, usage, findings_verified, findings_withdrawn, findings_out_of_scope, and cached (SPEC §10). Input also holds phase and since, omitted when empty (Step 26). Every field except model, temperature, and coverage_complete is omitted from JSON when false or 0.
 
 Constants/enums:
 - Verdict: ALIGNED, PARTIALLY_ALIGNED, DRIFT_DETECTED, VIOLATION
@@ -680,6 +680,15 @@ Report what each run's model calls cost, and measure models on a corpus with kno
 
 Done when: a unit test applies every corpus edit and parses both variants of every case, checks every label resolves, and grades a constructed report; a runner test with a fake check covers results, the summary, and the budget retry; eval/README.md records a comparison of models.
 
+Step 28: Imports, doc comments, and source verification
+
+Give the model more evidence without sending source, and an opt-in check against source (SPEC §19, §28).
+- internal/codeindex: goDeclarations also returns a file's import paths (Index.Imports) and, unless Options.ExcludeDocComments, each exported declaration's doc summary (SymbolEntry.Doc: first sentence, capped). Comments are parsed only for docs and removed from the tree before any signature is printed. Render lists "imports:" per Go file and "  // summary" after a signature; over the cap, docs go first (Rendered.DocsOmitted), then signatures
+- internal/llm: Options.IncludeSource and SourceRoot; after the analysis, verifyCritical collects CRITICAL findings with the source of their cited Go declarations (6 KB each, 24 KB total), makes one call with a verdict schema, and removes withdrawn findings (Meta.FindingsVerified, FindingsWithdrawn). A failed call keeps every finding. The cache key adds the flag and, when on, a digest of every Go file
+- CLI --doc-comments (REALITYCHECK_DOC_COMMENTS), --include-source none|cited (REALITYCHECK_INCLUDE_SOURCE, exit 3 on another value); library CheckOptions.ExcludeDocComments and IncludeSource; eval --include-source
+
+Done when: tests show imports and doc summaries in the inventory, no other comment in any signature with comments parsed, docs dropped before signatures over the cap, verification removing a withdrawn finding while sending only CRITICAL findings' source, a failed verification keeping findings, and the cache key covering function bodies only with source on; the eval measures doc comments and verification against the previous run.
+
 ⸻
 
 Implementation Constraints (from SPEC)
@@ -691,7 +700,7 @@ The following constraints apply to all phases and must not be violated:
   - The result cache stores findings, never source (SPEC §21, §23)
   - Scoring is always computed locally from finding counts, never by the LLM (SPEC §16)
   - Verdict is always computed locally from scoring rules, never by the LLM (SPEC §11)
-  - At most one follow-up model call per run, used for either JSON repair or the coverage follow-up (SPEC §18). Re-sending the same request after a transient transport failure or a rejected temperature is not a follow-up call.
+  - At most one follow-up model call per run, used for either JSON repair or the coverage follow-up (SPEC §18); --include-source=cited adds one verification call (SPEC §28). Re-sending the same request after a transient transport failure or a rejected temperature is not a follow-up call.
   - No full AST parsing in v1: Go declarations are read with go/parser for signatures only, with no type checking or cross-file analysis; all other symbol extraction is regex-based (SPEC §19)
   - The output schema version field must be incremented on any breaking field change
 

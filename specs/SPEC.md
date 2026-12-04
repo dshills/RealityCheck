@@ -112,6 +112,8 @@ Flag	Description
 --ignore <glob>	Leave matching paths out of the code inventory; repeatable or comma-separated (§19)
 --include-tests	Include test files and test functions in the code inventory (default true)
 --no-cache	Do not read or write the result cache (§23)
+--doc-comments	Include the first sentence of exported Go doc comments in the inventory (default true; §19)
+--include-source <mode>	none (default) or cited: verify CRITICAL findings against the source they cite (§28)
 --phase <n|name>	Check one plan phase (§27)
 --since <git-ref>	Report drift and violations only for files changed since the ref (§27)
 --changed-only	Same as --since HEAD: only uncommitted changes (§27)
@@ -166,7 +168,8 @@ RealityCheck operates on evidence, not claims.
 Evidence sources:
 	•	Code files
 	•	Function / method names
-	•	Go declaration signatures (§19)
+	•	Go declaration signatures, imports, and doc comment summaries (§19)
+	•	With --include-source=cited, the source of declarations cited by CRITICAL findings (§28)
 	•	Types
 	•	Tests
 	•	Dependency manifests
@@ -228,6 +231,8 @@ meta fields:
 	•	inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted — part of the inventory was left out to fit the cap, and how many entries of each kind; omitted when false or 0.
 	•	cached — the result came from the result cache and no model call was made (§23); omitted when false.
 	•	usage — what the run’s model calls consumed: calls, input_tokens (cached prompt tokens included), output_tokens (hidden reasoning included), and cost_usd, the charge the provider reported, present only when every call reported one (OpenRouter does). Omitted on a cache hit, since no call was made.
+	•	findings_verified, findings_withdrawn — CRITICAL findings checked against their cited source, and those withdrawn and removed (§28); omitted when 0.
+	•	inventory_docs_omitted — Go doc comments were left out to fit the inventory cap (§19); omitted when false.
 	•	findings_out_of_scope — drift findings and violations dropped because they cite no file changed since input.since (§27); omitted when 0.
 
 ⸻
@@ -320,6 +325,8 @@ Drift = code without authorization
   "impact": "Introduces unapproved persistence and side effects.",
   "recommendation": "Either remove this behavior or update SPEC.md and PLAN.md."
 }
+
+Drift and violations concern code that exists. The prompt tells the model that what the inventory does not show is never drift or a violation but a coverage question: a requirement or step with no code for it is NOT_IMPLEMENTED, and one whose code exists but whose details the inventory cannot show (a call site, a field, an ordering, a check inside a function body) is PARTIAL or UNCLEAR, with notes.
 
 
 ⸻
@@ -424,7 +431,7 @@ Validation
 	•	Schema validation
 	•	Evidence path and symbol check (§9)
 	•	Coverage completeness check
-	•	At most one follow-up model call per run: either a repair attempt or a coverage follow-up, never both
+	•	At most one follow-up model call per run: either a repair attempt or a coverage follow-up, never both. --include-source=cited adds one verification call after them (§28)
 
 A response that is not valid JSON, or that lacks coverage.spec or coverage.plan, triggers the repair attempt: one call that sends the validation errors back and asks for corrected JSON. If the repaired response is still invalid, the run exits 5. Invalid evidence and invalid violation spec_ids do not trigger repair; they are downgraded (§9, §14).
 
@@ -468,7 +475,7 @@ pkg/realitycheck
 Key component:
 	•	codeindex: builds a lightweight inventory of files, symbols, tests, deps
 
-No full AST required in v1. Go files are parsed with go/parser for declaration signatures only: each function, method, and type is listed with its signature (func (s *Store) Set(key, value string), type Store struct), without bodies, struct fields, interface methods, or comments, and capped at 160 bytes. No type checking or cross-file analysis is done. A Go file that does not parse, and files in other languages, use regex extraction and list names only.
+No full AST required in v1. Go files are parsed with go/parser for declarations only: each function, method, and type is listed with its signature (func (s *Store) Set(key, value string), type Store struct), without bodies, struct fields, or interface methods, and capped at 160 bytes. Each Go file with declarations also lists its import paths, and each exported declaration carries the first sentence of its doc comment, whitespace collapsed and capped at 160 bytes. No other comment is sent: comments are removed from the syntax tree before signatures are printed. --doc-comments=false leaves the doc comments out. No type checking or cross-file analysis is done. A Go file that does not parse, and files in other languages, use regex extraction and list names only.
 
 Code inventory contents
 
@@ -513,7 +520,8 @@ Provider Tests
 	•	No telemetry by default
 	•	Redaction applied before LLM calls
 	•	No raw code logged unless --debug
-	•	Source code is never sent to a model. The prompt holds the spec, the plan, and the code inventory: file paths, symbol names, Go declaration signatures (no bodies or comments), test names, config file names, and dependency manifest text.
+	•	By default, source code is never sent to a model. The prompt holds the spec, the plan, and the code inventory: file paths, symbol names, Go declaration signatures and imports, the first sentence of exported Go doc comments (unless --doc-comments=false), test names, config file names, and dependency manifest text.
+	•	--include-source=cited is the only option that sends source: the declarations cited by CRITICAL findings, in one extra call (§28).
 	•	The result cache stores the model’s findings (descriptions, evidence paths and symbols), never source.
 
 ⸻
@@ -604,3 +612,17 @@ An agent works one plan phase at a time and edits a few files at a time. Two opt
 	•	It exits 3 when the code root is not in a git work tree, when the ref is unknown or starts with “-”, or when both --since and --changed-only are given.
 
 Both options are part of the prompt, so they are part of the cache key (§23).
+
+⸻
+
+28. Source Verification
+
+--include-source=cited (CheckOptions.IncludeSource "cited") checks CRITICAL findings against the code they cite; the default, none, sends no source.
+	•	After the analysis, and after --since scoping, each CRITICAL drift finding and violation is collected with the source of the Go declarations its evidence cites: every top-level function, method, or type of that name in that file, at most 6 KB each and 24 KB for the call. A finding with no Go source to show is left unchanged.
+	•	One model call receives the findings and their source and returns, per finding, confirmed or withdrawn, with a reason. A violation stands when the code breaks the quoted requirement in any way, even differently from the finding's description, and is withdrawn only when the source shows the requirement is met. A drift finding stands when the cited declaration offers the objected-to capability, even as a stub, and is withdrawn only when the source shows it is not that capability. When the source is inconclusive the finding stands.
+	•	A finding is sent only when every citation is shown whole and unambiguously: each must name a declared Go symbol in an inventory file under the code root (read through a root-confined open, so no symbolic link leads outside it), resolve to exactly one declaration (a receiver or package qualifier disambiguates methods), and fit untruncated within the limits. Otherwise the finding stands unverified.
+	•	The response must hold exactly one valid verdict per finding sent; otherwise no finding is withdrawn, and the result is not cached, so the next run verifies again.
+	•	Withdrawn findings are removed before scoring. meta.findings_verified counts the findings sent and meta.findings_withdrawn those removed; --verbose prints each withdrawal's reason.
+	•	If the call fails or its response is unusable, every finding is kept and a warning is printed with --verbose or --debug.
+	•	The call counts in meta.usage. With source verification on, the cache key also covers the content of every Go file in the inventory.
+	•	An --include-source value other than none or cited exits 3.

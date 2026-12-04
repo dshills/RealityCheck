@@ -41,9 +41,16 @@ func Load(
 	return nil, nil
 }
 `
-	got, ok := goDeclarations("x.go", src)
+	// Docs on: comments are parsed, so this also checks none leaks.
+	got, imports, ok := goDeclarations("x.go", src, true)
 	if !ok {
 		t.Fatal("valid Go should parse")
+	}
+	if strings.Join(imports, ",") != "context" {
+		t.Errorf("imports = %v", imports)
+	}
+	for i := range got {
+		got[i].Doc = "" // compared separately in TestGoDeclarations_Docs
 	}
 	want := []SymbolEntry{
 		{Path: "x.go", Symbol: "Store", Signature: "type Store struct"},
@@ -83,7 +90,7 @@ func TestGoDeclarations_ElidesNestedSource(t *testing.T) {
 		"type Handler func(opts struct{ SecretField int }) error\n\n" +
 		"type Table map[string]struct{ SecretColumn int }\n\n" +
 		"type Set[T interface{ SecretMethod() }] []T\n"
-	got, ok := goDeclarations("x.go", src)
+	got, _, ok := goDeclarations("x.go", src, true)
 	if !ok {
 		t.Fatal("valid Go should parse")
 	}
@@ -108,7 +115,7 @@ func TestGoDeclarations_ElidesNestedSource(t *testing.T) {
 
 func TestGoDeclarations_LongSignatureCapped(t *testing.T) {
 	src := "package x\n\nfunc F(" + strings.Repeat("a int, ", 60) + "z int) {}\n"
-	got, ok := goDeclarations("x.go", src)
+	got, _, ok := goDeclarations("x.go", src, true)
 	if !ok || len(got) != 1 {
 		t.Fatalf("got %+v, %v", got, ok)
 	}
@@ -134,6 +141,69 @@ func TestBuild_UnparseableGoFallsBackToNames(t *testing.T) {
 	for _, s := range idx.Symbols {
 		if s.Signature != "" {
 			t.Errorf("fallback entry %+v should have no signature", s)
+		}
+	}
+}
+
+func TestGoDeclarations_Docs(t *testing.T) {
+	src := `package x
+
+import (
+	"net/http"
+	db "database/sql"
+)
+
+// Store keeps notes in memory. It is safe for concurrent use.
+type Store struct{}
+
+// helper is unexported, so its doc stays out.
+func helper() {}
+
+// Save writes a note to the database
+// and returns its ID.
+func (s *Store) Save(conn *db.DB, w http.ResponseWriter) {}
+
+type (
+	// Grouped has its own doc.
+	Grouped int
+)
+
+func NoDoc() {}
+
+// Long ` + strings.Repeat("words ", 60) + `
+func Long() {}
+`
+	got, imports, ok := goDeclarations("x.go", src, true)
+	if !ok {
+		t.Fatal("valid Go should parse")
+	}
+	if strings.Join(imports, ",") != "net/http,database/sql" {
+		t.Errorf("imports = %v", imports)
+	}
+	docs := map[string]string{}
+	for _, e := range got {
+		docs[e.Symbol] = e.Doc
+	}
+	for name, want := range map[string]string{
+		"Store":   "Store keeps notes in memory.",                           // first sentence only
+		"helper":  "",                                                       // unexported
+		"Save":    "Save writes a note to the database and returns its ID.", // lines joined
+		"Grouped": "Grouped has its own doc.",
+		"NoDoc":   "",
+	} {
+		if docs[name] != want {
+			t.Errorf("%s doc = %q, want %q", name, docs[name], want)
+		}
+	}
+	if d := docs["Long"]; len(d) > maxSignatureLen+len("…") || !strings.HasSuffix(d, "…") {
+		t.Errorf("long doc not capped: %d bytes", len(d))
+	}
+
+	// With docs off, nothing carries a doc.
+	off, _, _ := goDeclarations("x.go", src, false)
+	for _, e := range off {
+		if e.Doc != "" {
+			t.Errorf("docs off: %s has doc %q", e.Symbol, e.Doc)
 		}
 	}
 }

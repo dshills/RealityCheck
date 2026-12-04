@@ -160,6 +160,11 @@ type Options struct {
 	Warnf func(format string, args ...any)
 	// Scope narrows what the run checks; the zero value checks everything.
 	Scope Scope
+	// IncludeSource runs a second pass that sends the source of the Go
+	// declarations cited by CRITICAL findings, read from SourceRoot, and
+	// drops the findings the model withdraws (--include-source=cited).
+	IncludeSource bool
+	SourceRoot    string
 	// Cache, if set, stores complete results and returns them, marked
 	// Meta.Cached, for runs whose prompts, options, code index, and tool
 	// build are unchanged. It may be nil.
@@ -261,10 +266,15 @@ func Analyze(
 
 	m := &meter{}
 	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, inventory, m)
+	verified := true
+	if err == nil && opts.IncludeSource {
+		report.Meta.FindingsVerified, report.Meta.FindingsWithdrawn, verified = verifyCritical(ctx, m, report, specItems, index, opts)
+	}
 	if err == nil {
 		report.Meta.Usage = m.usage()
 	}
-	if err == nil && key != "" && report.Meta.CoverageComplete {
+	// A failed verification is not cached, so the next run tries it again.
+	if err == nil && key != "" && report.Meta.CoverageComplete && verified {
 		if err := storeCached(opts.Cache, key, report); err != nil {
 			opts.warnf("%v", err)
 		}
@@ -428,6 +438,7 @@ func finalizeReport(report *schema.PartialReport, specItems []spec.Item, planIte
 		report.Meta.FindingsOutOfScope = dropOutOfScope(report, opts.Scope.ChangedFiles)
 	}
 	report.Meta.InventorySignaturesOmitted = inventory.SignaturesOmitted
+	report.Meta.InventoryDocsOmitted = inventory.DocsOmitted
 	report.Meta.InventoryTruncated = inventory.Truncated()
 	report.Meta.InventorySymbolsOmitted = inventory.SymbolsOmitted
 	report.Meta.InventoryTestsOmitted = inventory.TestsOmitted
@@ -930,6 +941,7 @@ func buildSystemPrompt(prof profile.Profile, strict bool) string {
 	var sb strings.Builder
 	writePromptRules(&sb, prof, strict)
 	sb.WriteString("Every drift finding and violation MUST cite at least one path from the CODE INVENTORY.\n\n")
+	sb.WriteString(absenceRule)
 	sb.WriteString(coverageCompletenessRule)
 	sb.WriteString(outputSchema)
 	return sb.String()
@@ -945,6 +957,17 @@ func buildCompletionSystemPrompt(prof profile.Profile, strict bool) string {
 	return sb.String()
 }
 
+// absenceRule keeps findings to code that exists. Without it, weaker models
+// report what the inventory does not show (a call site, a field, a check
+// inside a body, an import they expected) as drift, which fails sound code.
+const absenceRule = "Drift findings and violations are about code that exists. Drift is code in the " +
+	"inventory that no spec item or plan step authorizes. A violation is code whose name, " +
+	"signature, imports, or doc comment shows it contradicts a spec constraint. What the inventory " +
+	"does not show is never drift or a violation; it belongs in coverage. A requirement or step " +
+	"with no code for it in the inventory is NOT_IMPLEMENTED. One whose code exists but whose " +
+	"details the inventory cannot show (a call site, a field, an ordering, a check inside a " +
+	"function body) is PARTIAL or UNCLEAR, with notes saying what could not be confirmed.\n\n"
+
 // coverageCompletenessRule tells the model that coverage must be exhaustive.
 const coverageCompletenessRule = "coverage.spec MUST contain exactly one entry for every SPEC ID listed, " +
 	"and coverage.plan MUST contain exactly one entry for every PLAN ID listed. " +
@@ -955,9 +978,11 @@ const coverageCompletenessRule = "coverage.spec MUST contain exactly one entry f
 // from symbol names. The inventory never carries source code, and without
 // this rule cautious models mark every behavioral item UNCLEAR and report no
 // drift or violations at all.
-const nameEvidenceRule = "The CODE INVENTORY lists file paths, symbol names (with " +
-	"declaration signatures for Go), test names, and dependency manifests, never source " +
-	"code, by design. Judge behavior from names, signatures, and conventions: a symbol " +
+const nameEvidenceRule = "The CODE INVENTORY lists file paths, symbol names (for Go: " +
+	"declaration signatures, each file's imports, and the first sentence of exported " +
+	"declarations' doc comments), test names, and dependency manifests, never source " +
+	"code, by design. Judge behavior from names, signatures, imports, doc comments, and " +
+	"conventions: a symbol " +
 	"whose name clearly denotes a behavior (for example Set, Delete, Write, Save, Send) is " +
 	"evidence of that behavior. Cite evidence that rests on what a name implies with MEDIUM " +
 	"confidence, and keep HIGH for symbols whose existence is itself the evidence. Report " +

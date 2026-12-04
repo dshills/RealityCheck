@@ -153,6 +153,9 @@ type Meta struct {
 	// limit and only its complete prefix was used. Raising --max-tokens
 	// usually reduces UnevaluatedCount.
 	ResponseTruncated bool `json:"response_truncated,omitempty"`
+	// InventoryDocsOmitted is true when the code inventory left out Go doc
+	// comment summaries to fit its size limit.
+	InventoryDocsOmitted bool `json:"inventory_docs_omitted,omitempty"`
 	// InventorySignaturesOmitted is true when the code inventory listed Go
 	// symbols by name only, because their signatures did not fit.
 	InventorySignaturesOmitted bool `json:"inventory_signatures_omitted,omitempty"`
@@ -167,6 +170,11 @@ type Meta struct {
 	InventoryFilesOmitted   int  `json:"inventory_files_omitted,omitempty"`
 	// Usage is what the run's model calls consumed; omitted on a cache hit.
 	Usage *Usage `json:"usage,omitempty"`
+	// FindingsVerified counts the CRITICAL findings checked against the
+	// source they cite (--include-source=cited); FindingsWithdrawn, those
+	// the model withdrew on seeing it, which are not in the report.
+	FindingsVerified  int `json:"findings_verified,omitempty"`
+	FindingsWithdrawn int `json:"findings_withdrawn,omitempty"`
 	// FindingsOutOfScope counts drift findings and violations dropped
 	// because they cite no file changed since Input.Since.
 	FindingsOutOfScope int `json:"findings_out_of_scope,omitempty"`

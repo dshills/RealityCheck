@@ -355,3 +355,26 @@ func TestCheck_PhaseAndSince(t *testing.T) {
 		t.Errorf("Since outside git: err = %v, want an input error", err)
 	}
 }
+
+func TestCheck_DocCommentsInInventory(t *testing.T) {
+	for _, exclude := range []bool{false, true} {
+		g := &recordingGenerator{response: llm.Response{Text: completeResponse}}
+		install(t, g)
+		opts := baseOptions(t)
+		src := "package x\n\nimport \"net/http\"\n\n// Handle serves the home page.\nfunc Handle(w http.ResponseWriter, r *http.Request) {}\n"
+		if err := os.WriteFile(filepath.Join(opts.CodeRoot, "x.go"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts.ExcludeDocComments = exclude
+		if _, err := Check(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		prompt := g.got[0].User
+		if !strings.Contains(prompt, "imports: net/http") {
+			t.Errorf("exclude=%v: imports missing from the inventory", exclude)
+		}
+		if hasDoc := strings.Contains(prompt, "// Handle serves the home page."); hasDoc == exclude {
+			t.Errorf("exclude=%v: doc comment in prompt = %v", exclude, hasDoc)
+		}
+	}
+}
