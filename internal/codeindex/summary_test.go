@@ -47,7 +47,15 @@ func TestRender_DropsSignaturesBeforeSymbols(t *testing.T) {
 	for i := 0; i < n; i++ {
 		symbols = append(symbols, SymbolEntry{Path: "big.go", Symbol: "Method", Signature: long})
 	}
-	r := Index{Files: []FileEntry{{Path: "big.go", Language: "Go"}}, Symbols: symbols}.Render()
+	r := Index{
+		Files:   []FileEntry{{Path: "big.go", Language: "Go"}, {Path: "drivers.go", Language: "Go"}},
+		Symbols: symbols,
+		Imports: []ImportEntry{{Path: "drivers.go", Packages: []string{"github.com/lib/pq"}}},
+	}.Render()
+	// Names only drops imports, so the import-only file is back in the tree.
+	if !strings.Contains(r.Text, "  drivers.go (Go)\n") || strings.Contains(r.Text, "big.go (Go)") {
+		t.Errorf("file tree:\n%s", r.Text[:strings.Index(r.Text, "=== Symbols")])
+	}
 	if !r.SignaturesOmitted || r.SymbolsOmitted != 0 {
 		t.Errorf("want signatures omitted and no symbols dropped, got %+v", Rendered{SignaturesOmitted: r.SignaturesOmitted, SymbolsOmitted: r.SymbolsOmitted})
 	}
@@ -75,9 +83,19 @@ func TestRender_TruncatesSymbolsToFit(t *testing.T) {
 			Symbol: fmt.Sprintf("VeryLongFunctionNameThatTakesUpSpace%d", i),
 		})
 	}
-	r := Index{Files: []FileEntry{{Path: "internal/big/f0.go", Language: "Go"}}, Symbols: symbols}.Render()
+	var files []FileEntry
+	for i := 0; i < n/50; i++ {
+		files = append(files, FileEntry{Path: fmt.Sprintf("internal/big/f%d.go", i), Language: "Go"})
+	}
+	r := Index{Files: files, Symbols: symbols}.Render()
 	if r.SymbolsOmitted == 0 || r.SymbolsOmitted >= n {
 		t.Fatalf("SymbolsOmitted = %d, want some but not all of %d", r.SymbolsOmitted, n)
+	}
+	// A file with symbols kept is named under Symbols only; one whose
+	// symbols were all cut is back in the file tree.
+	last := n/50 - 1
+	if strings.Contains(r.Text, "internal/big/f0.go (Go)") || !strings.Contains(r.Text, fmt.Sprintf("internal/big/f%d.go (Go)", last)) {
+		t.Errorf("file tree should list only files whose symbols were cut:\n%s", r.Text[:strings.Index(r.Text, "=== Symbols")])
 	}
 	if !strings.Contains(r.Text, fmt.Sprintf("[TRUNCATED: %d symbols omitted", r.SymbolsOmitted)) {
 		t.Error("truncation notice should state the omitted count")
@@ -103,7 +121,7 @@ func TestWriteFileTree_CollapsesCrowdedNonCodeDirs(t *testing.T) {
 		FileEntry{Path: "README.md", Language: "Markdown"},
 		FileEntry{Path: "migrations/001.sql", Language: "Other"},
 	)
-	got := strings.Join(fileTreeLines(files), "")
+	got, _ := newFileTree(files, func(string) int { return neverListed }).render(0, -1)
 	want := fmt.Sprintf("  docs/ (%d .md, 1 .txt)\n", collapseNonCodeOver+2) +
 		"  docs/gen.go (Go)\n" +
 		"  README.md (Markdown)\n" +
@@ -298,5 +316,100 @@ func TestRender_ImportOnlyFile(t *testing.T) {
 	}
 	if r := idx.Render(); !strings.Contains(r.Text, "  drivers.go:\n    imports: github.com/lib/pq\n") {
 		t.Errorf("an import-only file should be listed:\n%s", r.Text)
+	}
+}
+
+func TestRender_FileTreeSkipsListedFiles(t *testing.T) {
+	idx := Index{
+		Files: []FileEntry{
+			{Path: "a.go", Language: "Go"}, {Path: "a_test.go", Language: "Go"}, {Path: "drivers.go", Language: "Go"},
+			{Path: "helper_test.go", Language: "Go"}, {Path: "web/app.ts", Language: "TypeScript"},
+			{Path: "run.sh", Language: "Shell"}, {Path: "README.md", Language: "Markdown"},
+		},
+		Symbols: []SymbolEntry{{Path: "a.go", Symbol: "A", Signature: "func A()"}, {Path: "web/app.ts", Symbol: "App"}},
+		Tests:   []TestEntry{{Path: "a_test.go", Function: "TestA"}},
+		Imports: []ImportEntry{{Path: "drivers.go", Packages: []string{"github.com/lib/pq"}}},
+	}
+	r := idx.Render()
+	tree := r.Text[:strings.Index(r.Text, "=== Symbols")]
+	want := "=== File Tree ===\n" +
+		"  (4 files listed under Tests or Symbols, not repeated here: 3 Go, 1 TypeScript)\n" +
+		"  helper_test.go (Go)\n" + // declares no test
+		"  run.sh (Shell)\n" +
+		"  README.md (Markdown)\n"
+	if !strings.HasPrefix(tree, want) {
+		t.Errorf("file tree:\n%s\nwant:\n%s", tree, want)
+	}
+	for _, named := range []string{"  a.go:\n", "  a_test.go: TestA\n", "  drivers.go:\n    imports:", "  web/app.ts: App\n"} {
+		if !strings.Contains(r.Text, named) {
+			t.Errorf("%q should be named in its own section:\n%s", named, r.Text)
+		}
+	}
+	// Nothing listed elsewhere: no count line.
+	if tree, _ := newFileTree(idx.Files[5:], func(string) int { return neverListed }).render(0, -1); strings.Contains(tree, "not repeated") {
+		t.Errorf("no count line without listed files: %q", tree)
+	}
+}
+
+// The lengths computed in one pass must be those of the real renders, for
+// every k, with and without a cut, including where adding a symbol makes
+// the text shorter.
+func TestFileTreeAndSymbolLengths(t *testing.T) {
+	var files []FileEntry
+	var symbols []SymbolEntry
+	for i := 0; i < 120; i++ {
+		lang := []string{"Go", "TypeScript", "Python"}[i%3]
+		path := fmt.Sprintf("pkg%d/a_rather_long_file_name_%d.x", i%7, i)
+		files = append(files, FileEntry{Path: path, Language: lang})
+		if i%4 != 0 { // some code files declare nothing
+			for j := 0; j <= i%3; j++ {
+				symbols = append(symbols, SymbolEntry{Path: path, Symbol: fmt.Sprintf("S%d", j)})
+			}
+		}
+		if i%10 == 0 {
+			files = append(files, FileEntry{Path: fmt.Sprintf("docs/page%d.md", i), Language: "Markdown"})
+		}
+	}
+	files = append(files, FileEntry{Path: "README.md", Language: "Markdown"})
+	first := map[string]int{}
+	for i, s := range symbols {
+		if _, ok := first[s.Path]; !ok {
+			first[s.Path] = i
+		}
+	}
+	listedAt := func(path string) int {
+		if strings.HasSuffix(path, "_3.x") {
+			return 0 // named by a kept test
+		}
+		if i, ok := first[path]; ok {
+			return i + 1
+		}
+		return neverListed
+	}
+	ft := newFileTree(files, listedAt)
+	n := len(symbols)
+	symLens := symbolNameLengths(symbols)
+	shorter := false
+	for _, budget := range []int{1 << 20, 3000, 600, 10} {
+		lens := ft.lengths(n, budget)
+		for k := 0; k <= n; k++ {
+			tree, _ := ft.render(k, budget)
+			if len(tree) != lens[k] {
+				t.Fatalf("budget %d, k %d: computed %d, rendered %d", budget, k, lens[k], len(tree))
+			}
+			syms := symbolLines(symbols[:k], detailNames, nil)
+			if k < n {
+				syms += fmt.Sprintf(symbolsNotice, n-k)
+			}
+			if len(syms) != symLens[k] {
+				t.Fatalf("k %d: symbol length computed %d, rendered %d", k, symLens[k], len(syms))
+			}
+			if k > 0 && lens[k]+symLens[k] < lens[k-1]+symLens[k-1] {
+				shorter = true
+			}
+		}
+	}
+	if !shorter {
+		t.Error("the fixture should include a symbol whose addition shortens the text")
 	}
 }

@@ -585,6 +585,7 @@ Step 20: Compact inventory encoding and size cap
 
 Replace the Step 5 truncation rule with the SPEC §19 encoding.
 - Group symbols and tests by file: Go declarations one per line under the file, other names comma-separated
+- List in the file tree only the files no other section names (symbols, tests, import-only Go files), after one line counting the others by language; when sections are cut, a file left with nothing in them is listed in the tree again, and the symbols kept are the most that fit with the tree that results
 - In a directory with more than 8 Markdown or unclassified files, list them as counts by extension, e.g. docs/ (14 .md, 2 .txt)
 - Send go.mod without its // indirect requirements (parsed with golang.org/x/mod)
 - Cap the rendered inventory at 80,000 bytes. If it does not fit, first list Go symbols by name only and set Meta.InventorySignaturesOmitted. If names still do not fit, give each section a budget — a quarter of the cap each for the file tree and the tests, an eighth for manifests, a sixteenth for the config list, the rest for symbols — keep as many whole entries as fit, and set Meta.InventoryTruncated with the symbol, test, and file counts omitted

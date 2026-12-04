@@ -570,17 +570,21 @@ file name (`generated`, `*.pb.go`); a pattern with `/` matches a path from the
 code root and everything under it (`internal/gen`, `docs/*.md`).
 
 The inventory is encoded compactly. Symbols and tests are grouped by file (Go
-declarations one per line under the file, other names comma-separated), a
-directory with more than 8 Markdown or unclassified files lists them as counts
-by extension (`docs/ (14 .md, 2 .txt)`), and `go.mod` is sent without its
-`// indirect` requirements. On this repository that is about 24 KB.
+declarations one per line under the file, other names comma-separated). The
+file tree lists only the files no other section names, after a line counting
+the rest by language (`(80 files listed under Tests or Symbols, not repeated
+here: 80 Go)`). A directory with more than 8 Markdown or unclassified files
+lists them as counts by extension (`docs/ (14 .md, 2 .txt)`), and `go.mod` is
+sent without its `// indirect` requirements. On this repository, with
+signatures, imports, and doc comments, that is about 59 KB.
 
 The inventory is capped at 80 KB. Past that, Go doc comments are dropped first
 (`meta.inventory_docs_omitted`), then Go symbols are listed by name only
 (`meta.inventory_signatures_omitted`). If names still do not fit, each section
 keeps as many whole entries as fit its budget: a quarter of the cap each for
 the file tree and the tests, an eighth for manifests, a sixteenth for the
-config list, and the rest for symbols. Then `meta.inventory_truncated` is set,
+config list, and the rest for symbols. A file whose symbols and tests are all
+left out is listed in the file tree again. Then `meta.inventory_truncated` is set,
 and `meta.inventory_symbols_omitted`, `meta.inventory_tests_omitted`, and
 `meta.inventory_files_omitted` say how much was left out. Items implemented
 only by omitted code may be reported `NOT_IMPLEMENTED` or `UNCLEAR`; use

@@ -187,9 +187,12 @@ excluded by item 5. The cap is now 80 KB and always holds: signatures go first; 
 tree and tests get a quarter of the cap each, manifests an eighth, the config
 list a sixteenth, and symbols the rest, each keeping a counted prefix.
 Fallbacks are reported in `meta.inventory_signatures_omitted`,
-`meta.inventory_truncated`, and `meta.inventory_{symbols,tests,files}_omitted`. Still open: very large repos spend most of the
-budget on the file tree, which lists code files that the symbol and test
-groups name again.
+`meta.inventory_truncated`, and `meta.inventory_{symbols,tests,files}_omitted`. The file tree no longer
+repeats files the symbol and test groups name; it counts them by language on
+its first line, and a file whose symbols are all cut returns to it. Tree on
+this repo 3.1 KB → 0.3 KB; on a 565-file repo that hit the cap, the tree went
+20.0 → 7.6 KB, symbols omitted 1,989 → 1,283 of 4,197, and files omitted
+40 → 0.
 - Group symbols and tests by file: `path: a, b, c` instead of one `path: sym`
   line per symbol. Measured on this repo: symbols 7.0 KB → 2.7 KB, tests
   5.9 KB → 3.2 KB.

@@ -2,6 +2,7 @@ package codeindex
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,11 +41,11 @@ const (
 	// docsOmittedNotice says why Go declarations appear without doc
 	// comment summaries.
 	docsOmittedNotice = "[DOC COMMENTS OMITTED: declarations listed without doc comments to fit context limit]\n"
-	symbolsNotice           = "[TRUNCATED: %d symbols omitted to fit context limit]\n"
-	filesNotice             = "  [TRUNCATED: %d file tree entries omitted to fit context limit]\n"
-	testsNotice             = "  [TRUNCATED: %d tests omitted to fit context limit]\n"
-	manifestsNotice         = "[TRUNCATED: %d manifest lines omitted to fit context limit]\n"
-	configNotice            = "  [TRUNCATED: %d config files omitted to fit context limit]\n"
+	symbolsNotice     = "[TRUNCATED: %d symbols omitted to fit context limit]\n"
+	filesNotice       = "  [TRUNCATED: %d file tree entries omitted to fit context limit]\n"
+	testsNotice       = "  [TRUNCATED: %d tests omitted to fit context limit]\n"
+	manifestsNotice   = "[TRUNCATED: %d manifest lines omitted to fit context limit]\n"
+	configNotice      = "  [TRUNCATED: %d config files omitted to fit context limit]\n"
 )
 
 // Rendered is the inventory text sent to the model and what was left out of
@@ -74,27 +75,32 @@ func (idx Index) Summary() string { return idx.Render().Text }
 
 // Render produces the inventory for LLM consumption, at most
 // maxSummaryBytes long. Symbols and tests are grouped by file, and Go
-// symbols are listed by signature. When that does not fit, Go symbols are
-// listed by name only. When names do not fit either, each section keeps the
-// longest prefix of its entries that fits its budget, and the symbols get
-// the rest. Every omission adds a notice for the model and is counted, and
-// a warning is emitted to stderr.
+// symbols are listed by signature. The file tree lists only files no other
+// section names, with a count by language of those it leaves to them. When
+// that does not fit, Go symbols are listed by name only. When names do not
+// fit either, each section keeps the longest prefix of its entries that
+// fits its budget, and the symbols get the rest; a file whose symbols and
+// tests are all cut goes back into the file tree. Every omission adds a
+// notice for the model and is counted, and a warning is emitted to stderr.
 func (idx Index) Render() Rendered {
 	sections := idx.sections()
-	head := sections.join() + symbolSectionHeader
 	imports := map[string][]string{}
 	for _, im := range idx.Imports {
 		imports[im.Path] = im.Packages
 	}
+	importOnly, importOnlyPaths := importOnlyLines(idx)
+	symbolPaths := pathsOf(idx.Symbols, func(s SymbolEntry) string { return s.Path })
+	testPaths := pathsOf(idx.Tests, func(t TestEntry) string { return t.Path })
+	withImports := union(symbolPaths, testPaths, importOnlyPaths)
 
-	full := head + symbolLines(idx.Symbols, detailFull, imports) + importOnlyLines(idx)
+	full := sections.compose(idx.Files, withImports, symbolLines(idx.Symbols, detailFull, imports)+importOnly)
 	if len(full) <= maxSummaryBytes {
 		return Rendered{Text: full}
 	}
 
 	hasDocs := slices.ContainsFunc(idx.Symbols, func(s SymbolEntry) bool { return s.Doc != "" })
 	if hasDocs {
-		noDocs := head + symbolLines(idx.Symbols, detailSignatures, imports) + importOnlyLines(idx) + docsOmittedNotice
+		noDocs := sections.compose(idx.Files, withImports, symbolLines(idx.Symbols, detailSignatures, imports)+importOnly) + docsOmittedNotice
 		if len(noDocs) <= maxSummaryBytes {
 			fmt.Fprintf(os.Stderr,
 				"codeindex: WARNING: doc comments omitted to fit context limit (%d chars with them > %d limit)\n",
@@ -103,7 +109,8 @@ func (idx Index) Render() Rendered {
 		}
 	}
 
-	// Names only also drops imports, so their presence counts as signatures.
+	// Names only also drops imports, so their presence counts as signatures,
+	// and import-only files go back into the file tree.
 	hasSigs := len(idx.Imports) > 0 || slices.ContainsFunc(idx.Symbols, func(s SymbolEntry) bool { return s.Signature != "" })
 	sigNotice := ""
 	if hasSigs {
@@ -113,7 +120,7 @@ func (idx Index) Render() Rendered {
 		sigNotice += docsOmittedNotice
 	}
 	r := Rendered{SignaturesOmitted: hasSigs, DocsOmitted: hasDocs}
-	names := head + symbolLines(idx.Symbols, detailNames, nil) + sigNotice
+	names := sections.compose(idx.Files, union(symbolPaths, testPaths), symbolLines(idx.Symbols, detailNames, nil)) + sigNotice
 	if len(names) <= maxSummaryBytes {
 		fmt.Fprintf(os.Stderr,
 			"codeindex: WARNING: signatures omitted to fit context limit (%d chars with signatures > %d limit)\n",
@@ -124,25 +131,78 @@ func (idx Index) Render() Rendered {
 
 	// A large repository: bound each section, then give symbols the rest.
 	var configOmitted int
-	sections.fileTree, r.FilesOmitted = keepPrefix(len(sections.treeLines), fileTreeBudget, filesNotice,
-		func(k int) string { return strings.Join(sections.treeLines[:k], "") })
 	sections.tests, r.TestsOmitted = keepPrefix(len(idx.Tests), testsBudget, testsNotice,
 		func(k int) string { return testLines(idx.Tests[:k]) })
 	sections.manifests, r.ManifestLinesOmitted = keepPrefix(len(sections.manifestLines), manifestsBudget, manifestsNotice,
 		func(k int) string { return strings.Join(sections.manifestLines[:k], "") })
 	sections.config, configOmitted = keepPrefix(len(idx.ConfigFiles), configBudget, configNotice,
 		func(k int) string { return configLines(idx.ConfigFiles[:k]) })
-	r.FilesOmitted += configOmitted
+	testsShown := pathsOf(idx.Tests[:len(idx.Tests)-r.TestsOmitted], func(t TestEntry) string { return t.Path })
 
-	head = sections.join() + symbolSectionHeader
-	var symbols string
-	symbols, r.SymbolsOmitted = keepPrefix(len(idx.Symbols), maxSummaryBytes-len(head)-len(sigNotice), symbolsNotice,
-		func(k int) string { return symbolLines(idx.Symbols[:k], detailNames, nil) })
-	r.Text = head + symbols + sigNotice
+	// With k symbols kept, the file tree leaves out the code files that they
+	// or the kept tests name, and lists the rest within its own budget.
+	// Adding a symbol can shorten the text (its file's tree line may be
+	// longer than its entry), so the length is computed for every k and the
+	// largest k that fits is kept.
+	n := len(idx.Symbols)
+	firstSymbol := map[string]int{}
+	for i, sym := range idx.Symbols {
+		if _, ok := firstSymbol[sym.Path]; !ok {
+			firstSymbol[sym.Path] = i
+		}
+	}
+	ft := newFileTree(idx.Files, func(path string) int {
+		if testsShown[path] {
+			return 0
+		}
+		if i, ok := firstSymbol[path]; ok {
+			return i + 1 // listed once Symbols[:k] includes it
+		}
+		return neverListed
+	})
+	sections.fileTree = ""
+	fixed := len(sections.join()) + len(symbolSectionHeader) + len(sigNotice)
+	treeLens := ft.lengths(n, fileTreeBudget)
+	symLens := symbolNameLengths(idx.Symbols)
+	kept := 0
+	for k := n; k >= 0; k-- {
+		if fixed+treeLens[k]+symLens[k] <= maxSummaryBytes {
+			kept = k
+			break
+		}
+	}
+	var treeOmitted int
+	sections.fileTree, treeOmitted = ft.render(kept, fileTreeBudget)
+	symbols := symbolLines(idx.Symbols[:kept], detailNames, nil)
+	if kept < n {
+		symbols += fmt.Sprintf(symbolsNotice, n-kept)
+	}
+	r.Text = sections.join() + symbolSectionHeader + symbols + sigNotice
+	r.SymbolsOmitted = n - kept
+	r.FilesOmitted = treeOmitted + configOmitted
 	fmt.Fprintf(os.Stderr,
 		"codeindex: WARNING: summary truncated: %d symbols, %d tests, %d files omitted (total %d chars > %d limit)\n",
 		r.SymbolsOmitted, r.TestsOmitted, r.FilesOmitted, len(names), maxSummaryBytes)
 	return r
+}
+
+// pathsOf is the set of paths of entries.
+func pathsOf[E any](entries []E, path func(E) string) map[string]bool {
+	set := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		set[path(e)] = true
+	}
+	return set
+}
+
+func union(sets ...map[string]bool) map[string]bool {
+	all := map[string]bool{}
+	for _, s := range sets {
+		for p := range s {
+			all[p] = true
+		}
+	}
+	return all
 }
 
 // keepPrefix returns render(n) if it fits in budget bytes. Otherwise it
@@ -158,17 +218,17 @@ func keepPrefix(n, budget int, notice string, render func(k int) string) (string
 	return cut(kept), n - kept
 }
 
-// sections holds the rendered non-symbol sections and the lines they are
-// built from.
+// sections holds the rendered non-symbol sections and the manifest lines
+// they are built from.
 type sections struct {
-	treeLines, manifestLines           []string
+	manifestLines                      []string
 	fileTree, tests, manifests, config string
 }
 
-// sections renders the non-symbol sections in full.
+// sections renders the tests, manifests, and config sections in full; the
+// file tree depends on what the others list (see compose).
 func (idx Index) sections() sections {
-	s := sections{treeLines: fileTreeLines(idx.Files)}
-	s.fileTree = strings.Join(s.treeLines, "")
+	var s sections
 	s.tests = testLines(idx.Tests)
 	for _, m := range idx.DependencyManifests {
 		content := m.Content
@@ -183,6 +243,18 @@ func (idx Index) sections() sections {
 	s.manifests = strings.Join(s.manifestLines, "")
 	s.config = configLines(idx.ConfigFiles)
 	return s
+}
+
+// compose renders the whole inventory with the file tree leaving out the
+// files in listed, which the symbols text or tests name.
+func (s sections) compose(files []FileEntry, listed map[string]bool, symbols string) string {
+	s.fileTree, _ = newFileTree(files, func(path string) int {
+		if listed[path] {
+			return 0
+		}
+		return neverListed
+	}).render(0, -1)
+	return s.join() + symbolSectionHeader + symbols
 }
 
 // join assembles the sections under their headers; empty optional sections
@@ -253,19 +325,21 @@ func symbolLines(symbols []SymbolEntry, level detail, imports map[string][]strin
 
 // importOnlyLines lists the Go files that import packages but declare
 // nothing (a blank import that registers a driver, say), which symbolLines,
-// grouping by symbol, would otherwise leave out.
-func importOnlyLines(idx Index) string {
+// grouping by symbol, would otherwise leave out, and returns their paths.
+func importOnlyLines(idx Index) (string, map[string]bool) {
 	declares := map[string]bool{}
 	for _, s := range idx.Symbols {
 		declares[s.Path] = true
 	}
 	var sb strings.Builder
+	paths := map[string]bool{}
 	for _, im := range idx.Imports {
 		if !declares[im.Path] {
 			fmt.Fprintf(&sb, "  %s:\n    imports: %s\n", im.Path, strings.Join(im.Packages, ", "))
+			paths[im.Path] = true
 		}
 	}
-	return sb.String()
+	return sb.String(), paths
 }
 
 // testLines lists test names grouped by file: "  path: TestA, TestB".
@@ -300,11 +374,29 @@ func isNonCode(f FileEntry) bool {
 	return f.Language == "Markdown" || f.Language == "Other"
 }
 
-// fileTreeLines lists files one per line, except that a directory with more
-// than collapseNonCodeOver non-code files lists those as one line of counts
-// by extension, where its first such file would be. Code files are always
-// listed.
-func fileTreeLines(files []FileEntry) []string {
+// neverListed is the listedAt of a file no other section names.
+const neverListed = math.MaxInt
+
+// treeLine is a file tree line, left out of the tree from k = listedAt on,
+// where k is how many symbols are kept: from then on another section names
+// its file. For a code file, text is the line and lang its language.
+type treeLine struct {
+	text, lang string
+	listedAt   int
+}
+
+// fileTree is the file tree before code files named elsewhere are left
+// out. Each code file has a line, and a directory with more than
+// collapseNonCodeOver non-code files has one line of counts by extension,
+// where its first such file would be; other non-code files have a line
+// each. Only code files are ever left out.
+type fileTree struct {
+	lines []treeLine
+}
+
+// newFileTree lays out files; listedAt gives the k from which another
+// section names a code file, 0 for already and neverListed for never.
+func newFileTree(files []FileEntry, listedAt func(path string) int) fileTree {
 	nonCode := map[string]map[string]int{} // dir -> extension -> count
 	totals := map[string]int{}             // dir -> non-code files
 	for _, f := range files {
@@ -317,21 +409,133 @@ func fileTreeLines(files []FileEntry) []string {
 			totals[dir]++
 		}
 	}
-	var lines []string
+	var t fileTree
 	written := map[string]bool{}
 	for _, f := range files {
 		dir := filepath.Dir(f.Path)
-		counts := nonCode[dir]
-		if !isNonCode(f) || totals[dir] <= collapseNonCodeOver {
-			lines = append(lines, fmt.Sprintf("  %s (%s)\n", f.Path, f.Language))
-			continue
-		}
-		if !written[dir] {
+		switch {
+		case !isNonCode(f):
+			t.lines = append(t.lines, treeLine{text: fmt.Sprintf("  %s (%s)\n", f.Path, f.Language), lang: f.Language, listedAt: listedAt(f.Path)})
+		case totals[dir] <= collapseNonCodeOver:
+			t.lines = append(t.lines, treeLine{text: fmt.Sprintf("  %s (%s)\n", f.Path, f.Language), listedAt: neverListed})
+		case !written[dir]:
 			written[dir] = true
-			lines = append(lines, fmt.Sprintf("  %s/ (%s)\n", filepath.ToSlash(dir), formatCounts(counts)))
+			t.lines = append(t.lines, treeLine{text: fmt.Sprintf("  %s/ (%s)\n", filepath.ToSlash(dir), formatCounts(nonCode[dir])), listedAt: neverListed})
 		}
 	}
-	return lines
+	return t
+}
+
+// countLine says how many files, by language, the tree leaves to other
+// sections when k symbols are kept; empty when none.
+func countLine(listed int, byLang map[string]int) string {
+	if listed == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  (%d files listed under Tests or Symbols, not repeated here: %s)\n", listed, formatCounts(byLang))
+}
+
+// render returns the tree for k symbols kept: the count line, then the
+// remaining lines, cut to budget bytes (with a notice) unless budget is
+// negative, and how many lines the cut left out.
+func (t fileTree) render(k, budget int) (string, int) {
+	byLang := map[string]int{}
+	listed := 0
+	var lines []string
+	for _, l := range t.lines {
+		if l.listedAt <= k {
+			byLang[l.lang]++
+			listed++
+			continue
+		}
+		lines = append(lines, l.text)
+	}
+	if budget < 0 {
+		return countLine(listed, byLang) + strings.Join(lines, ""), 0
+	}
+	body, omitted := keepPrefix(len(lines), budget, filesNotice, func(j int) string { return strings.Join(lines[:j], "") })
+	return countLine(listed, byLang) + body, omitted
+}
+
+// lengths returns len(render(k, budget)) for every k from 0 to n in one
+// pass. Raising k only removes lines, which never shortens the kept
+// prefix, so the prefix is extended as lines go.
+func (t fileTree) lengths(n, budget int) []int {
+	notice := func(omitted int) int { return len(fmt.Sprintf(filesNotice, omitted)) }
+	at := make([][]int, n+1) // k -> lines removed at k
+	for i, l := range t.lines {
+		if l.listedAt <= n {
+			k := max(l.listedAt, 0)
+			at[k] = append(at[k], i)
+		}
+	}
+	removed := make([]bool, len(t.lines))
+	byLang := map[string]int{}
+	var listed, total, present, p, prefix, inPrefix int
+	for _, l := range t.lines {
+		total += len(l.text)
+	}
+	present = len(t.lines)
+	out := make([]int, n+1)
+	countLen := 0
+	for k := 0; k <= n; k++ {
+		for _, i := range at[k] {
+			removed[i] = true
+			present--
+			total -= len(t.lines[i].text)
+			if i < p {
+				prefix -= len(t.lines[i].text)
+				inPrefix--
+			}
+			byLang[t.lines[i].lang]++
+			listed++
+		}
+		if len(at[k]) > 0 {
+			countLen = len(countLine(listed, byLang))
+		}
+		for p < len(t.lines) {
+			if removed[p] {
+				p++
+				continue
+			}
+			if prefix+len(t.lines[p].text)+notice(present-inPrefix-1) > budget {
+				break
+			}
+			prefix += len(t.lines[p].text)
+			inPrefix++
+			p++
+		}
+		if total <= budget {
+			out[k] = countLen + total
+		} else {
+			out[k] = countLen + prefix + notice(present-inPrefix)
+		}
+	}
+	return out
+}
+
+// symbolNameLengths returns, for every k from 0 to len(symbols), the length
+// of symbolLines(symbols[:k], detailNames, nil) plus the truncation notice
+// when k < len(symbols).
+func symbolNameLengths(symbols []SymbolEntry) []int {
+	n := len(symbols)
+	out := make([]int, n+1)
+	size := 0
+	for k := 0; k <= n; k++ {
+		if k > 0 {
+			s := symbols[k-1]
+			if k > 1 && symbols[k-2].Path == s.Path {
+				size += len(", ") + len(s.Symbol)
+			} else {
+				size += len("  ") + len(s.Path) + len(": ") + len(s.Symbol) + len("\n")
+			}
+		}
+		out[k] = size
+		if k < n {
+			out[k] += len(fmt.Sprintf(symbolsNotice, n-k))
+		}
+	}
+	return out
 }
 
 // extLabel is the extension a collapsed file is counted under; files
@@ -343,7 +547,8 @@ func extLabel(path string) string {
 	return "other"
 }
 
-// formatCounts renders counts most common first: "14 .md, 2 .txt".
+// formatCounts renders counts most common first: "14 .md, 2 .txt" or
+// "40 Go, 3 Python".
 func formatCounts(counts map[string]int) string {
 	labels := make([]string, 0, len(counts))
 	for l := range counts {

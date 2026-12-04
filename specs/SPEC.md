@@ -522,9 +522,9 @@ Inside a Git work tree the inventory lists the files git ls-files reports as tra
 
 Inventory encoding
 
-Symbols and tests are grouped by file (Go declarations one per line, other names comma-separated). A directory with more than 8 Markdown or unclassified files is listed as counts by extension. go.mod is sent without its // indirect requirements.
+Symbols and tests are grouped by file (Go declarations one per line, other names comma-separated). The file tree lists only files that no other section names; it opens with a count, by language, of the files it leaves to the Tests and Symbols sections (for example "(80 files listed under Tests or Symbols, not repeated here: 80 Go)"). A directory with more than 8 Markdown or unclassified files is listed as counts by extension. go.mod is sent without its // indirect requirements.
 
-The inventory is capped at 80,000 bytes. Past that, Go symbols are listed by name only (meta.inventory_signatures_omitted). If names still do not fit, each section keeps as many whole entries as fit its budget — a quarter of the cap each for the file tree and the tests, an eighth for manifests, a sixteenth for the config list, the rest for symbols — and the counts left out are reported in meta (§10). Each fallback prints a warning to stderr and a notice in the inventory itself.
+The inventory is capped at 80,000 bytes. Past that, Go symbols are listed by name only (meta.inventory_signatures_omitted). If names still do not fit, each section keeps as many whole entries as fit its budget — a quarter of the cap each for the file tree and the tests, an eighth for manifests, a sixteenth for the config list, the rest for symbols — and the counts left out are reported in meta (§10). A file whose symbols and tests are all left out is listed in the file tree again. Each fallback prints a warning to stderr and a notice in the inventory itself.
 
 ⸻
 
