@@ -128,11 +128,12 @@ Flag	Description
 --coverage-batch <n>	Assess coverage in batches of n required items when there are more than n (default 40; 0 for one call; §30)
 --concurrency <n>	Model calls in flight at once in a batched run (default 4; §30)
 --coverage-model <model>	Model, of the same provider, that assesses coverage while --model reports drift and violations (§30)
+--compare <provider:model,...>	Also ask these models for drift and violations; only findings every model reports are scored (§31)
 --offline	Skip the API key pre-flight check (for an injected provider or cached data)
 --verbose	Execution tracing
 --debug	Dump redacted prompt
 
-Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value, a negative --timeout or --coverage-batch, or a --concurrency below 1, exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, --baseline, --timeout, --prompt-cache, --coverage-batch, --concurrency, and --coverage-model also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE, REALITYCHECK_TIMEOUT, REALITYCHECK_PROMPT_CACHE, REALITYCHECK_COVERAGE_BATCH, REALITYCHECK_CONCURRENCY, REALITYCHECK_COVERAGE_MODEL). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_COVERAGE_BATCH, or REALITYCHECK_CONCURRENCY value that does not parse as a number or a REALITYCHECK_TIMEOUT value that does not parse as a Go duration (such as 5m or 90s). Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
+Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value, a negative --timeout or --coverage-batch, a --concurrency below 1, or an invalid --compare entry (§31), exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, --baseline, --timeout, --prompt-cache, --coverage-batch, --concurrency, --coverage-model, and --compare also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE, REALITYCHECK_TIMEOUT, REALITYCHECK_PROMPT_CACHE, REALITYCHECK_COVERAGE_BATCH, REALITYCHECK_CONCURRENCY, REALITYCHECK_COVERAGE_MODEL, REALITYCHECK_COMPARE, comma-separated). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_COVERAGE_BATCH, or REALITYCHECK_CONCURRENCY value that does not parse as a number or a REALITYCHECK_TIMEOUT value that does not parse as a Go duration (such as 5m or 90s). Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
 
 ⸻
 
@@ -242,6 +243,8 @@ input.phase and input.since record a scoped check (§27): the phase checked, as 
 
 Each drift finding and violation that cites a path carries fingerprint, derived from the code it cites. When run history is on (the CLI default, §29), each finding also carries delta, "new" or "persisting", and the top-level delta compares the run with the previous run of the same check; on the first run, or when the history cannot be read, the previous run is empty and every finding is new. Without run history, delta is omitted.
 
+When models were compared (--compare, §31), each drift finding and violation also carries models, the "provider:model" names of the models that reported it, and consensus, true when every compared model did. A finding with consensus false is listed but not scored. Both fields are omitted otherwise.
+
 meta fields:
 	•	model, temperature — the values the run was configured with (flags or library options), never values reported by the model. temperature shows the configured value even when the provider rejected it and its default applied (§18).
 	•	coverage_complete — always present. false when the tool filled any coverage entry the model did not provide (§18); the score and verdict are then provisional.
@@ -256,6 +259,7 @@ meta fields:
 	•	inventory_docs_omitted — Go doc comments were left out to fit the inventory cap (§19); omitted when false.
 	•	findings_out_of_scope — drift findings and violations dropped because they cite no file changed since input.since (§27); omitted when 0.
 	•	findings_baselined — drift findings and violations the baseline accepted and left out (§29); omitted when 0.
+	•	models — with --compare, the "provider:model" names of the models whose findings were merged, --model first (§31); models_failed — the compared models whose call failed, each {model, error}; findings_unconfirmed — the findings not every model in models reported, which are not scored. All omitted without --compare or when empty or 0.
 
 ⸻
 
@@ -276,7 +280,7 @@ Rules, applied in order (the first that matches decides):
 	•	Any spec or plan coverage entry that is PARTIAL, NOT_IMPLEMENTED, or UNCLEAR → PARTIALLY_ALIGNED
 	•	Otherwise → ALIGNED
 
-Non-CRITICAL violations lower the score but do not by themselves change the verdict. The verdict is computed after strict escalation (§17) and does not use the score.
+Only scored findings count: with --compare (§31), a finding with consensus false is left out of every rule. Non-CRITICAL violations lower the score but do not by themselves change the verdict. The verdict is computed after strict escalation (§17) and does not use the score.
 
 ⸻
 
@@ -398,7 +402,7 @@ Deterministic scoring:
 	•	−2 per INFO
 	•	Clamp at 0
 
-Severities are counted across drift findings and violations, after strict escalation (§17) and before --severity-threshold filtering, so the summary counts and score always describe every finding. Coverage entries carry no severity and do not affect the score; coverage gaps affect only the verdict (§11).
+Severities are counted across the scored drift findings and violations (all of them, unless --compare left some unconfirmed, §31), after strict escalation (§17) and before --severity-threshold filtering, so the summary counts and score always describe every finding. Coverage entries carry no severity and do not affect the score; coverage gaps affect only the verdict (§11).
 
 Score is used for gating, not persuasion: it is reported so callers can set their own thresholds. --fail-on gates on the verdict (§11), which does not use the score.
 
@@ -577,6 +581,8 @@ A scoped report (§27) says so: agent output carries scope {phase, since} and, w
 
 Fingerprints and the delta (§29) appear in every format: agent drift findings and violations carry fingerprint and delta, the agent report carries delta {new, persisting, resolved, out_of_scope} and summary.baselined; md marks new findings “[new]”, shows each fingerprint, adds “Since last run” and “Baseline” lines under the summary, and lists resolved findings in a final section.
 
+With --compare (§31), agent drift findings and violations carry consensus, and models when consensus is false; those without consensus get no next action, and a spec item that only an unconfirmed violation names keeps its own; summary.unconfirmed counts them, and a compared model that failed is a warning. md lists the models compared and any that failed under the summary, marks findings without consensus “(unconfirmed)”, and says which models reported each finding.
+
 Whatever the format, and also with --out, check prints one summary line to stderr:
 
 realitycheck: verdict=<VERDICT> score=<n> critical=<n> warn=<n> info=<n>
@@ -593,6 +599,7 @@ check caches complete results on disk so that repeat runs over unchanged input m
 	•	A stored result is used only if it passes the same validation as a model response and covers exactly the run’s required items; otherwise it is a miss.
 	•	A hit returns the stored findings with meta.cached set to true; strict escalation, scoring, verdict, severity filtering, and rendering still run.
 	•	Results with meta.coverage_complete false are never stored.
+	•	With --compare (§31), each compared model's findings are cached on their own, under a key of the same parts with that model's findings prompts and without --coverage-batch and --coverage-model; one whose response was cut off is not stored. The merge is not cached, so it is redone on every run.
 	•	--no-cache (or REALITYCHECK_NO_CACHE) disables both reading and writing.
 	•	On Unix the cache directory is 0700 and entries are 0600. A directory that group or others can write is refused; one they can only read is tightened to 0700.
 	•	If check cannot use the cache directory it prints a warning and runs uncached; it never fails because of the cache.
@@ -609,6 +616,7 @@ pkg/realitycheck exposes the check pipeline to Go programs that embed RealityChe
 	•	CheckOptions.Phase and CheckOptions.Since scope a check like --phase and --since (§27); Since "HEAD" is --changed-only. An invalid value is an input error.
 	•	The library caches only when CheckOptions.CacheDir is set. A cache directory it cannot use fails Check with an internal error instead of running uncached.
 	•	CheckOptions.BaselinePath applies a baseline file, which must exist and parse (else an input error); empty applies none, and the default file is not looked for. CheckOptions.HistoryDir remembers runs there and fills Report.Delta; empty remembers nothing. A spec or plan given as text is identified in the history by its name. A history that cannot be written does not fail Check (§29).
+	•	CheckOptions.Compare compares models like --compare (§31). An unknown provider, a duplicate, or the run's own provider and model is an input error; a compared provider's missing API key, without Offline, a provider error.
 	•	The schema types are re-exported as aliases so callers need no internal imports.
 
 ⸻
@@ -717,3 +725,15 @@ In the library, CheckOptions.CoverageBatch zero means the CLI default and a nega
 
 With 40 or fewer required items and no --coverage-model, the run is the single call of §18, with unchanged prompts.
 
+⸻
+
+31. Model Comparison
+
+Models disagree, and one model's finding is weaker evidence than two models' agreement. --compare <provider:model,...> (repeatable or comma-separated; REALITYCHECK_COMPARE; CheckOptions.Compare) asks each listed model for drift findings and violations in the same run and scores only what they all report.
+	•	An entry is provider:model, or provider alone for its default model. The provider is everything before the first colon and accepts the aliases of --provider, so a model name may contain colons. An unknown provider, an entry naming the run's own --provider and --model, or one listed twice exits 3. Each compared provider's API key is checked like --provider's (exit 4) unless --offline.
+	•	The run of §18 or §30 runs for --model as usual: coverage, drift, and violations. At the same time each compared model gets one findings pass of §30 (the findings system prompt and the same documents and inventory, one repair attempt) and nothing about coverage. Coverage comes from --model alone. --coverage-model, --coverage-batch, and --include-source apply to the --model run only.
+	•	Findings are matched across models by the code they cite, as runs are matched in §29: two findings are the same issue when they share a location, whatever their kind or wording. A finding joins every finding of an earlier model it shares a location with; one that shares none stands alone. A finding citing no code matches nothing.
+	•	Each issue is reported once: as the --model finding when that model reported it, else as the first compared model's, in report order (--model's findings first). models lists the models that reported it and consensus says whether all of them did. A finding without consensus keeps its severity, its evidence is downgraded to LOW confidence, and it does not count toward the score, the verdict, or --fail-on; meta.findings_unconfirmed counts these. IDs are renumbered DRIFT-001…, VIOLATION-001… in report order.
+	•	The --model run failing fails the check, with its exit code. A compared model that fails (provider error, timeout, or invalid output after the repair) is left out: a warning is always printed to stderr, meta.models_failed records it, and the consensus is among the models that answered. When none answered, the findings are scored as in a run without --compare and carry no consensus.
+	•	--timeout bounds each model's calls. meta.usage totals every model's calls; cost_usd is present only when every model that made calls reported one. meta.cached is true only when every model's result came from the cache.
+	•	Strict escalation (§17), the baseline, fingerprints, and the delta (§29) apply to the merged findings, after the merge.

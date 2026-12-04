@@ -33,8 +33,10 @@ type Config struct {
 	// values keep the defaults.
 	CoverageBatch int
 	CoverageModel string
-	OutDir        string
-	Log           io.Writer
+	// Compare is passed to CheckOptions.Compare.
+	Compare []string
+	OutDir  string
+	Log     io.Writer
 	// Check runs one check; nil means realitycheck.Check. Tests replace it.
 	Check func(context.Context, realitycheck.CheckOptions) (*realitycheck.CheckResult, error)
 }
@@ -196,6 +198,7 @@ func runOne(ctx context.Context, cfg Config, j job) (Result, error) {
 		opts.CoverageBatch = cfg.CoverageBatch
 	}
 	opts.CoverageModel = cfg.CoverageModel
+	opts.Compare = cfg.Compare
 	opts.Timeout = cfg.Timeout // per attempt below; 0 for none
 	start := time.Now()
 	res, err := cfg.Check(ctx, opts)

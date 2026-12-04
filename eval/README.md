@@ -113,6 +113,18 @@ The same changes took `qwen/qwen3.8-flash` from 10 of 12 clean runs flagged to 1
 
 `--include-source=cited` was measured with Sonnet, DeepSeek, and Qwen. None of them raised a CRITICAL finding on clean code, so on this corpus the pass can only lose real findings, and with its first prompt it did: Sonnet withdrew a Redis violation because the seeded constructor dials Redis but keeps state in memory (the description was wrong, the violation real) and a refund drift finding because the seeded `Refund` is a stub. The prompt now keeps a violation that breaks the requirement in any way and a drift finding whose declaration offers the capability even as a stub. Rerun on `orders` and `ratelimit`, Sonnet and DeepSeek withdrew nothing and found 36 of 36 defects each; a direct test with one true and one refuted CRITICAL finding showed both models keeping the true one and withdrawing the refuted one. Each verified run costs one more call, about 10% more on Sonnet.
 
+## Comparing models
+
+On 2026-12-04 `--compare` (IMPROVEMENTS.md item 17) was measured with DeepSeek as `--model` and Sonnet as the compared model: `go run ./cmd/realitycheck-eval --provider openrouter --models deepseek/deepseek-v4.1-flash --compare openrouter:anthropic/claude-sonnet-5.5`. Only findings both models report are scored and graded.
+
+| Run | Defects found | Clean runs flagged | False gaps per clean run | Expected verdict | $ per check | Seconds |
+|---|---|---|---|---|---|---|
+| DeepSeek alone (item 10 rerun) | 72/72 | 4/12 | 1.4 | 20/24 | 0.0024 | 15 |
+| Sonnet alone (item 10 rerun) | 72/72 | 0/12 | 2.4 | 24/24 | 0.0278 | 13 |
+| DeepSeek `--compare` Sonnet | 72/72 | 0/12 | 3.2 | 24/24 | 0.0125 | 16 |
+
+Four findings in 24 runs lacked consensus: DeepSeek's report of the unlisted `writeJSON` and `userFrom` helpers as drift on clean `notes` (twice), the false alarm behind most of its flagged clean runs, and two INFO notes of Sonnet's on seeded `snap`. Every planted defect was reported by both models. Coverage comes from `--model` alone, so false gaps are DeepSeek's and vary from run to run as before. The eval cost about $0.30.
+
 ## Adding a case
 
 1. Write `testdata/NAME/SPEC.md`, `PLAN.md`, and `code/`, so that the code implements the spec and plan and nothing else. Keep every behavior the spec asks for visible in a name or signature.

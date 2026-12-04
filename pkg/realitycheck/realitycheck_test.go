@@ -130,6 +130,14 @@ func TestCheck_ErrorKinds(t *testing.T) {
 		{"missing spec", nil, func(o *CheckOptions) { o.SpecText = "" }, ErrorInput},
 		{"spec path and text", nil, func(o *CheckOptions) { o.SpecPath = "x.md" }, ErrorInput},
 		{"bad provider", nil, func(o *CheckOptions) { o.Provider = "nope" }, ErrorInput},
+		{"bad compare provider", nil, func(o *CheckOptions) { o.Compare = []string{"nope:m"} }, ErrorInput},
+		{"compare names the run itself", nil, func(o *CheckOptions) { o.Provider, o.Model, o.Compare = "anthropic", "m", []string{"claude:m"} }, ErrorInput},
+		{"compare key missing", nil, func(o *CheckOptions) {
+			o.Offline = false
+			o.Compare = []string{"openai:x"}
+			t.Setenv("ANTHROPIC_API_KEY", "k")
+			t.Setenv("OPENAI_API_KEY", "")
+		}, ErrorProvider},
 		{"provider failure", &recordingGenerator{err: fmt.Errorf("boom")}, nil, ErrorProvider},
 		{"truncated", &recordingGenerator{response: llm.Response{Text: `{"drift":[`, Truncated: true}}, nil, ErrorProvider},
 		{"invalid output", &recordingGenerator{response: llm.Response{Text: "not json"}}, nil, ErrorModelOutput},

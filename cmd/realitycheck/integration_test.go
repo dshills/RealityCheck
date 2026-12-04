@@ -982,3 +982,52 @@ func TestIntegration_VerboseUsageLine(t *testing.T) {
 		t.Errorf("without --verbose there is no usage line:\n%s", stderr)
 	}
 }
+
+func TestIntegration_Compare(t *testing.T) {
+	const agree = `{"drift":[{"id":"DRIFT-001","severity":"CRITICAL","description":"writes","evidence":[{"path":"store.go","symbol":"Set","confidence":"HIGH"}],"why_unjustified":"x","impact":"y","recommendation":"z"}],"violations":[]}`
+	const disagree = `{"drift":[],"violations":[]}`
+	for _, tc := range []struct {
+		name, other string
+		code        int
+		verdict     schema.Verdict
+	}{
+		{"agreeing models fail the gate", agree, exitCodeFailOn, schema.VerdictViolation},
+		{"a finding one model reports does not", disagree, 0, schema.VerdictAligned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := llm.NewProvider
+			llm.NewProvider = func(_, model string) (llm.Provider, error) {
+				if model == "other" {
+					return &mockMultiProvider{responses: []string{tc.other}}, nil
+				}
+				return &mockMultiProvider{responses: []string{driftMockResponse}}, nil
+			}
+			t.Cleanup(func() { llm.NewProvider = orig })
+			f := baseFlags(t, "drift")
+			f.failOn = "DRIFT_DETECTED"
+			f.compare = []string{"openai:other"}
+			if code := exitCode(runCheck(context.Background(), f)); code != tc.code {
+				t.Fatalf("exit %d, want %d", code, tc.code)
+			}
+			var report schema.Report
+			if err := json.Unmarshal(readOutput(t, f.out), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Summary.Verdict != tc.verdict || len(report.Drift) != 1 ||
+				strings.Join(report.Meta.Models, " ") != "anthropic:mock openai:other" || report.Drift[0].Consensus == nil {
+				t.Errorf("verdict %s, drift %+v, models %q", report.Summary.Verdict, report.Drift, report.Meta.Models)
+			}
+		})
+	}
+}
+
+func TestIntegration_CompareInputErrors(t *testing.T) {
+	for _, entry := range []string{"nope:x", "anthropic:mock", "openai:a,openai:a"} {
+		f := baseFlags(t, "aligned")
+		f.compare = strings.Split(entry, ",")
+		err := runCheck(context.Background(), f)
+		if code := exitCode(err); code != exitCodeBadInput || !strings.Contains(err.Error(), "--compare") {
+			t.Errorf("--compare %s: exit %d (%v), want 3", entry, code, err)
+		}
+	}
+}

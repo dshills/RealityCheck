@@ -151,3 +151,31 @@ func TestCountSeverities(t *testing.T) {
 		t.Errorf("info = %d, want 1", info)
 	}
 }
+
+func TestUnconfirmedFindingsAreNotScored(t *testing.T) {
+	no, yes := false, true
+	r := &schema.PartialReport{
+		Drift: []schema.DriftFinding{
+			{Severity: schema.SeverityCritical, Consensus: &no},
+			{Severity: schema.SeverityWarn, Consensus: &no},
+		},
+		Violations: []schema.Violation{{Severity: schema.SeverityCritical, Consensus: &no}},
+	}
+	if c, w, i := CountSeverities(r); c+w+i != 0 {
+		t.Errorf("counts %d/%d/%d, want none", c, w, i)
+	}
+	if v := DetermineVerdict(r); v != schema.VerdictAligned {
+		t.Errorf("verdict %s, want ALIGNED: unconfirmed findings do not count", v)
+	}
+	r.Drift[1].Consensus = &yes
+	if c, w, _ := CountSeverities(r); c != 0 || w != 1 {
+		t.Errorf("counts %d/%d, want the confirmed WARN only", c, w)
+	}
+	if v := DetermineVerdict(r); v != schema.VerdictDriftDetected {
+		t.Errorf("verdict %s, want DRIFT_DETECTED", v)
+	}
+	r.Drift[1].Consensus = nil // not compared: always scored
+	if v := DetermineVerdict(r); v != schema.VerdictDriftDetected {
+		t.Errorf("verdict %s, want DRIFT_DETECTED", v)
+	}
+}

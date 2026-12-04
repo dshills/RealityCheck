@@ -336,6 +336,16 @@ read none, since Anthropic caches only a prefix marked with `cache_control`
 
 ### 17. One-shot consensus
 **Accuracy**
+**Status: done.** `--compare provider:model[,…]` asks the listed models for
+drift and violations (one findings call each, beside the `--model` run) and
+merges findings that cite a shared location, whatever their kind. Findings
+every model reports count as usual; the rest carry `consensus: false`, the
+models that reported them, and LOW evidence, and are not scored. Coverage
+comes from `--model` alone. On the eval corpus, `deepseek-v4.1-flash` with
+`--compare` sonnet-5.5 found 72/72 defects and flagged 0/12 clean runs
+(DeepSeek alone: 4/12), at $0.0125 a check against sonnet's $0.0278. The
+only findings set aside were DeepSeek's "unlisted helper" drift on clean
+code and two INFO notes of sonnet's.
 - `--compare provider:model[,…]` runs the configured providers in parallel and
   merges: findings present in all → `consensus: true`; present in one → kept
   with `consensus: false` and LOW confidence. The skill already recommends

@@ -742,6 +742,17 @@ Split a large check into a findings pass and concurrent coverage batches (SPEC �
 
 Done when: unit tests show batch cutting and the split decision; a batched run makes one findings pass and one call per batch with no more calls in flight than Concurrency, each call sharing the cached documents and asking only its own IDs; a failed batch is completed by the follow-up; entries outside a batch are dropped; a failed findings pass fails the run; a coverage model gets the batches and is recorded; a run within one batch keeps the single call and its prompts unchanged; with PromptCache on Anthropic no batch but the first starts before the first finishes, and batches carry two user cache markers; OpenAI cache requests carry the key; and a live run on this repository is faster with batches than with one call.
 
+Step 34: Model comparison
+
+Compare drift findings and violations across models in one run and score only the ones they agree on (SPEC §31).
+- internal/llm: CompareModel and ParseCompare (provider before the first colon, aliases, rejects the run's own model and duplicates); AnalyzeFindings runs the findings pass of Step 33 alone for one model, with its own cache entry; AnalyzeCompare runs Analyze for --model beside one AnalyzeFindings per compared model, fails with the --model run, records a failed compared model in Meta.ModelsFailed, and totals usage
+- internal/findings: Merge groups findings across models by a shared cited location, whatever their kind, reports each group once with Models and Consensus, downgrades the evidence of findings without consensus to LOW, and renumbers IDs
+- internal/schema: DriftFinding and Violation Models, Consensus, and Scored; Meta.Models, ModelsFailed, FindingsUnconfirmed. internal/verdict counts and judges scored findings only
+- Rendering: agent consensus and models, no next action without consensus, summary.unconfirmed, a warning per failed model; md marks unconfirmed findings and lists the models; the summary line adds unconfirmed=N
+- CLI --compare with REALITYCHECK_COMPARE; library CheckOptions.Compare; the eval takes --compare and grades scored findings only
+
+Done when: unit tests show the merge (shared locations across kinds, receiver forms, findings citing nothing, three models), unconfirmed findings left out of score and verdict, a compared model asked only for findings, a failed compared model left out with the run still passing, a failed --model run failing the check, a repeated run served from the cache, and the agent and md output; an integration test shows --fail-on passing when only one model reports the finding and failing when both do; invalid --compare entries exit 3.
+
 ⸻
 
 Implementation Constraints (from SPEC)
@@ -753,7 +764,7 @@ The following constraints apply to all phases and must not be violated:
   - The result cache stores findings, never source (SPEC §21, §23)
   - Scoring is always computed locally from finding counts, never by the LLM (SPEC §16)
   - Verdict is always computed locally from scoring rules, never by the LLM (SPEC §11)
-  - At most one follow-up model call per run, used for either JSON repair or the coverage follow-up (SPEC §18); --include-source=cited adds one verification call (SPEC §28). A batched run (SPEC §30) makes one findings pass, which may be repaired once, one call per coverage batch, and at most one coverage follow-up. Re-sending the same request after a transient transport failure or a rejected temperature is not a follow-up call.
+  - At most one follow-up model call per run, used for either JSON repair or the coverage follow-up (SPEC §18); --include-source=cited adds one verification call (SPEC §28). A batched run (SPEC §30) makes one findings pass, which may be repaired once, one call per coverage batch, and at most one coverage follow-up. With --compare (SPEC §31), each compared model makes one more findings pass, which may be repaired once. Re-sending the same request after a transient transport failure or a rejected temperature is not a follow-up call.
   - No full AST parsing in v1: Go declarations are read with go/parser for signatures only, with no type checking or cross-file analysis; all other symbol extraction is regex-based (SPEC §19)
   - The output schema version field must be incremented on any breaking field change
 

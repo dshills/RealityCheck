@@ -36,6 +36,7 @@ func run() error {
 		maxTokens = flag.Int("max-tokens", llm.DefaultMaxTokens, "output token limit per model call, as --max-tokens")
 		batch     = flag.Int("coverage-batch", 0, "as the CLI's --coverage-batch: assess coverage in batches of this many items when there are more (default: the CLI's; negative: one call)")
 		covModel  = flag.String("coverage-model", "", "as the CLI's --coverage-model: assess coverage with this model, of the same provider")
+		compare   = flag.String("compare", "", "as the CLI's --compare: comma-separated provider:model list whose findings every --models run is compared with; only findings all report are graded")
 		source    = flag.String("include-source", "", "as the CLI's --include-source: cited verifies CRITICAL findings against the source they cite")
 		corpus    = flag.String("corpus", "eval/testdata", "corpus directory")
 		out       = flag.String("out", "", "results directory (default: eval/results/<time>)")
@@ -105,7 +106,7 @@ func run() error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	saved, _ := json.MarshalIndent(runConfig{Provider: canonical, Models: modelList, Runs: *runs, MaxTokens: *maxTokens, IncludeSource: *source, CoverageBatch: *batch, CoverageModel: *covModel}, "", "  ")
+	saved, _ := json.MarshalIndent(runConfig{Provider: canonical, Models: modelList, Runs: *runs, MaxTokens: *maxTokens, IncludeSource: *source, CoverageBatch: *batch, CoverageModel: *covModel, Compare: splitList(*compare)}, "", "  ")
 	if err := os.WriteFile(filepath.Join(*out, "config.json"), saved, 0o644); err != nil {
 		return err
 	}
@@ -115,7 +116,7 @@ func run() error {
 	fmt.Fprintf(os.Stderr, "%d checks with %s; results in %s\n", checks, strings.Join(modelList, ", "), *out)
 	results, err := eval.Run(ctx, eval.Config{
 		Cases: selected, Provider: canonical, Models: modelList, Runs: *runs,
-		Parallel: *parallel, Timeout: *timeout, MaxTokens: *maxTokens, IncludeSource: *source, CoverageBatch: *batch, CoverageModel: *covModel, OutDir: *out, Log: os.Stderr,
+		Parallel: *parallel, Timeout: *timeout, MaxTokens: *maxTokens, IncludeSource: *source, CoverageBatch: *batch, CoverageModel: *covModel, Compare: splitList(*compare), OutDir: *out, Log: os.Stderr,
 	})
 	if werr := writeSummary(*out, results, all, canonical, *runs); werr != nil {
 		return werr
@@ -132,6 +133,7 @@ type runConfig struct {
 	IncludeSource string   `json:"include_source,omitempty"`
 	CoverageBatch int      `json:"coverage_batch,omitempty"`
 	CoverageModel string   `json:"coverage_model,omitempty"`
+	Compare       []string `json:"compare,omitempty"`
 }
 
 func writeSummary(dir string, results []eval.Result, cases []eval.Case, provider string, runs int) error {

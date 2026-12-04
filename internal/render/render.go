@@ -61,6 +61,16 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	if n := report.Meta.FindingsBaselined; n > 0 {
 		fmt.Fprintf(&sb, "**Baseline:** %d accepted findings left out\n\n", n)
 	}
+	if models := report.Meta.Models; len(models) > 0 {
+		fmt.Fprintf(&sb, "**Models compared:** %s", strings.Join(models, ", "))
+		if n := report.Meta.FindingsUnconfirmed; n > 0 {
+			fmt.Fprintf(&sb, " — %d findings not reported by every model are listed but not scored", n)
+		}
+		sb.WriteString("\n\n")
+		for _, mf := range report.Meta.ModelsFailed {
+			fmt.Fprintf(&sb, "**Compare failed:** %s — %s\n\n", mf.Model, mdEscape(mf.Error))
+		}
+	}
 
 	specRows := make([]coverageRow, len(report.Coverage.Spec))
 	for i, e := range report.Coverage.Spec {
@@ -77,9 +87,10 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	if len(report.Drift) > 0 {
 		sb.WriteString("## Drift Findings\n\n")
 		for _, d := range report.Drift {
-			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s]%s — %s</summary>\n\n",
-				d.ID, d.Severity, newMarker(d.Delta), mdEscape(d.Description))
+			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s]%s%s — %s</summary>\n\n",
+				d.ID, d.Severity, newMarker(d.Delta), unconfirmedMarker(d.Scored()), mdEscape(d.Description))
 			writeFingerprint(&sb, d.Fingerprint)
+			writeModels(&sb, d.Models, d.Consensus)
 			writeEvidence(&sb, d.Evidence)
 			if d.WhyUnjustified != "" {
 				fmt.Fprintf(&sb, "**Why unjustified:** %s\n\n", mdEscape(d.WhyUnjustified))
@@ -95,9 +106,10 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	if len(report.Violations) > 0 {
 		sb.WriteString("## Violations\n\n")
 		for _, v := range report.Violations {
-			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s]%s — %s</summary>\n\n",
-				v.ID, v.Severity, newMarker(v.Delta), mdEscape(v.Description))
+			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s]%s%s — %s</summary>\n\n",
+				v.ID, v.Severity, newMarker(v.Delta), unconfirmedMarker(v.Scored()), mdEscape(v.Description))
 			writeFingerprint(&sb, v.Fingerprint)
+			writeModels(&sb, v.Models, v.Consensus)
 			if v.SpecID != "" {
 				fmt.Fprintf(&sb, "**Contradicts:** %s (lines %d-%d)\n\n",
 					v.SpecID, v.SpecReference.LineStart, v.SpecReference.LineEnd)
@@ -152,6 +164,28 @@ func newMarker(delta string) string {
 		return " [new]"
 	}
 	return ""
+}
+
+// unconfirmedMarker flags a finding that not every compared model
+// reported.
+func unconfirmedMarker(scored bool) string {
+	if scored {
+		return ""
+	}
+	return " (unconfirmed)"
+}
+
+// writeModels says which compared models reported a finding; nothing when
+// models were not compared.
+func writeModels(sb *strings.Builder, models []string, consensus *bool) {
+	if consensus == nil {
+		return
+	}
+	if *consensus {
+		fmt.Fprintf(sb, "**Reported by:** every model (%s)\n\n", strings.Join(models, ", "))
+		return
+	}
+	fmt.Fprintf(sb, "**Reported by:** %s only — not scored\n\n", strings.Join(models, ", "))
 }
 
 func writeFingerprint(sb *strings.Builder, fp string) {

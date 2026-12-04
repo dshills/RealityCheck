@@ -105,6 +105,7 @@ type checkFlags struct {
 	coverageBatch     int
 	concurrency       int
 	coverageModel     string
+	compare           []string
 	// cacheDir is where results are cached; empty disables the cache. The
 	// command sets it from --no-cache and the environment, so a checkFlags
 	// built directly (as in tests) never touches the user's cache.
@@ -165,6 +166,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().IntVar(&f.coverageBatch, "coverage-batch", llm.DefaultCoverageBatch, "when the spec and plan have more required items than this, assess coverage in batches of this many, concurrently, apart from one call for drift and violations; 0 for one call for everything (env: REALITYCHECK_COVERAGE_BATCH)")
 	cmd.Flags().IntVar(&f.concurrency, "concurrency", llm.DefaultConcurrency, "model calls in flight at once when coverage is assessed in batches (env: REALITYCHECK_CONCURRENCY)")
 	cmd.Flags().StringVar(&f.coverageModel, "coverage-model", "", "model for coverage (same provider), e.g. a faster, cheaper one, while --model reports drift and violations; coverage is then always assessed apart (env: REALITYCHECK_COVERAGE_MODEL)")
+	cmd.Flags().StringSliceVar(&f.compare, "compare", nil, "also ask these models, as provider:model (or provider for its default model), for drift and violations, in parallel; repeatable or comma-separated. Findings every model reports count as usual; the others are listed with consensus false and do not count toward the score or verdict. Coverage comes from --model alone (env: REALITYCHECK_COMPARE)")
 	cmd.Flags().DurationVar(&f.timeout, "timeout", llm.DefaultTimeout, "limit on the run's model calls, retries included (e.g. 5m, 90s); 0 for none (env: REALITYCHECK_TIMEOUT)")
 	cmd.Flags().BoolVar(&f.offline, "offline", false, "skip API key pre-flight check; use when operating with an injected mock provider or cached data")
 	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
@@ -211,6 +213,7 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_COVERAGE_BATCH      --coverage-batch
 //	REALITYCHECK_CONCURRENCY         --concurrency
 //	REALITYCHECK_COVERAGE_MODEL      --coverage-model
+//	REALITYCHECK_COMPARE             --compare (comma-separated)
 func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr := func(flagName string, dst *string, envKey string) {
 		if !cmd.Flags().Changed(flagName) {
@@ -281,6 +284,11 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 			f.ignore = strings.Split(v, ",")
 		}
 	}
+	if !cmd.Flags().Changed("compare") {
+		if v := os.Getenv("REALITYCHECK_COMPARE"); v != "" {
+			f.compare = strings.Split(v, ",")
+		}
+	}
 }
 
 func runCheck(ctx context.Context, f checkFlags) error {
@@ -321,6 +329,10 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	// Apply default model for the selected provider if none was specified.
 	if f.model == "" {
 		f.model = llm.DefaultModel(f.provider)
+	}
+	compare, err := llm.ParseCompare(f.compare, f.provider, f.model)
+	if err != nil {
+		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --%v", err)}
 	}
 	if f.failOn != "" {
 		if verdict.VerdictOrdinal(schema.Verdict(f.failOn)) < 0 {
@@ -368,6 +380,12 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	if !f.offline && llm.APIKey(f.provider) == "" {
 		envVars := strings.Join(llm.APIKeyEnvVars(f.provider), " or ")
 		return &exitError{exitCodeAPIError, fmt.Sprintf("error: %s is not set; set the environment variable or pass --offline to skip this check", envVars)}
+	}
+	for _, c := range compare {
+		if !f.offline && llm.APIKey(c.Provider) == "" {
+			envVars := strings.Join(llm.APIKeyEnvVars(c.Provider), " or ")
+			return &exitError{exitCodeAPIError, fmt.Sprintf("error: --compare %s: %s is not set", c.Label(), envVars)}
+		}
 	}
 
 	logVerbose := func(msg string) {
@@ -469,7 +487,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 
 	// Step 7: Call LLM.
 	logVerbose("calling LLM")
-	partial, err := llm.Analyze(ctx, specItems, planItems, idx, prof, opts)
+	partial, err := llm.AnalyzeCompare(ctx, specItems, planItems, idx, prof, opts, compare)
 	if err != nil {
 		if errors.Is(err, llm.ErrInvalidModelOutput) {
 			return &exitError{exitCodeBadOutput, fmt.Sprintf("error: %v", err)}
@@ -487,6 +505,13 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	} else {
 		logVerbose("LLM response received and validated")
 		logVerbose(render.UsageLine(partial.Meta.Usage))
+	}
+	for _, mf := range partial.Meta.ModelsFailed {
+		// Always printed: the consensus is among fewer models than asked for.
+		fmt.Fprintf(os.Stderr, "warning: --compare %s failed and was left out of the consensus: %s\n", mf.Model, mf.Error)
+	}
+	if n := partial.Meta.FindingsUnconfirmed; n > 0 {
+		logVerbose(fmt.Sprintf("%d findings reported by only some of %d models; listed with consensus false, not scored", n, len(partial.Meta.Models)))
 	}
 	if !partial.Meta.CoverageComplete {
 		// Always printed: an agent gating on the score must know it is provisional.

@@ -154,7 +154,16 @@ type DriftFinding struct {
 	WhyUnjustified string     `json:"why_unjustified"`
 	Impact         string     `json:"impact"`
 	Recommendation string     `json:"recommendation"`
+	// Models and Consensus are set when several models were compared
+	// (--compare): the models that reported the finding, and whether all
+	// of them did.
+	Models    []string `json:"models,omitempty"`
+	Consensus *bool    `json:"consensus,omitempty"`
 }
+
+// Scored reports whether the finding counts toward the score and verdict:
+// always, unless models were compared and not all of them reported it.
+func (d DriftFinding) Scored() bool { return d.Consensus == nil || *d.Consensus }
 
 // Violation represents code behavior that contradicts declared spec constraints.
 type Violation struct {
@@ -171,7 +180,15 @@ type Violation struct {
 	Evidence      []Evidence `json:"evidence"`
 	Impact        string     `json:"impact"`
 	Blocking      bool       `json:"blocking"`
+	// Models and Consensus: as for DriftFinding.
+	Models    []string `json:"models,omitempty"`
+	Consensus *bool    `json:"consensus,omitempty"`
 }
+
+// Scored reports whether the violation counts toward the score and
+// verdict: always, unless models were compared and not all of them
+// reported it.
+func (v Violation) Scored() bool { return v.Consensus == nil || *v.Consensus }
 
 // Meta records information about the LLM call.
 type Meta struct {
@@ -220,10 +237,25 @@ type Meta struct {
 	// FindingsOutOfScope counts drift findings and violations dropped
 	// because they cite no file changed since Input.Since.
 	FindingsOutOfScope int `json:"findings_out_of_scope,omitempty"`
+	// Models lists, as "provider:model", the models whose findings were
+	// compared (--compare), --model first; ModelsFailed, the compared models
+	// whose call failed, which are not in Models. FindingsUnconfirmed counts
+	// the drift findings and violations that not every model in Models
+	// reported; they are in the report with consensus false but do not
+	// count toward the score or verdict.
+	Models              []string       `json:"models,omitempty"`
+	ModelsFailed        []ModelFailure `json:"models_failed,omitempty"`
+	FindingsUnconfirmed int            `json:"findings_unconfirmed,omitempty"`
 	// Cached is true when the result came from the local result cache: the
 	// prompts, options, code index, and tool build matched an earlier
 	// complete run, so no LLM call was made.
 	Cached bool `json:"cached,omitempty"`
+}
+
+// ModelFailure is a compared model whose call failed, and why.
+type ModelFailure struct {
+	Model string `json:"model"`
+	Error string `json:"error"`
 }
 
 // Usage totals a run's model calls: the first call, a repair, and a

@@ -42,6 +42,7 @@ type CoverageStatus = schema.CoverageStatus
 type Confidence = schema.Confidence
 type Delta = schema.Delta
 type ResolvedFinding = schema.ResolvedFinding
+type ModelFailure = schema.ModelFailure
 
 // A finding's Delta against the previous run, with CheckOptions.HistoryDir.
 const (
@@ -161,6 +162,15 @@ type CheckOptions struct {
 	// CoverageModel, like --coverage-model, assesses coverage with another
 	// model of the same provider while Model reports drift and violations.
 	CoverageModel string
+	// Compare, like --compare, also asks these models ("provider:model", or
+	// "provider" for its default model) for drift and violations, in
+	// parallel, and merges the findings: those every model reports count
+	// as usual; the others are kept with Consensus false and do not count
+	// toward the score or verdict. Coverage comes from Model alone. A
+	// compared model that fails is left out and listed in
+	// Meta.ModelsFailed. An unknown provider, a duplicate, or the run's own
+	// provider and model is an input error.
+	Compare []string
 }
 
 // ErrTimeout is wrapped by the error Check returns when CheckOptions.Timeout
@@ -208,6 +218,15 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 	}
 	if !opts.Offline && llm.APIKey(opts.Provider) == "" {
 		return nil, appError(ErrorProvider, fmt.Errorf("%s is not set", strings.Join(llm.APIKeyEnvVars(opts.Provider), " or ")))
+	}
+	compare, err := llm.ParseCompare(opts.Compare, opts.Provider, opts.Model)
+	if err != nil {
+		return nil, appError(ErrorInput, err)
+	}
+	for _, c := range compare {
+		if !opts.Offline && llm.APIKey(c.Provider) == "" {
+			return nil, appError(ErrorProvider, fmt.Errorf("compare %s: %s is not set", c.Label(), strings.Join(llm.APIKeyEnvVars(c.Provider), " or ")))
+		}
 	}
 	codeRoot := opts.CodeRoot
 	if codeRoot == "" {
@@ -310,7 +329,7 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		}
 		llmOpts.Cache = store
 	}
-	partial, err := llm.Analyze(ctx, specItems, planItems, index, prof, llmOpts)
+	partial, err := llm.AnalyzeCompare(ctx, specItems, planItems, index, prof, llmOpts, compare)
 	if err != nil {
 		if errors.Is(err, llm.ErrInvalidModelOutput) {
 			return nil, appError(ErrorModelOutput, err)

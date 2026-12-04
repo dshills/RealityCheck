@@ -88,6 +88,7 @@ realitycheck check [path] [flags]
 --coverage-batch <n>       Assess coverage in batches of n items when there are more (default: 40; 0 for one call)
 --concurrency <n>          Model calls in flight at once in a batched run (default: 4)
 --coverage-model <id>      Model for coverage while --model reports drift and violations; see "Batched coverage"
+--compare <p:m,...>        Also ask these models for drift and violations; only findings all report are scored; see "Comparing models"
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
 --baseline <file|none>     Accepted findings to leave out (default: .realitycheck-baseline.json in the code root)
@@ -430,6 +431,42 @@ to 20 a minute per model), lower `--concurrency`.
 provider, such as a faster, cheaper one, while `--model` reports drift and
 violations; coverage is then always split off. `meta.coverage_model` records
 it.
+
+### Comparing models
+
+```bash
+realitycheck check --provider openrouter --model deepseek/deepseek-v4.1-flash \
+  --compare openrouter:anthropic/claude-sonnet-5.5 --spec SPEC.md --plan PLAN.md
+```
+
+`--compare provider:model[,…]` (`REALITYCHECK_COMPARE`) asks each listed
+model for drift and violations in the same run, in parallel with `--model`,
+and merges the findings by the code they cite. A finding every model reports
+counts as usual; one that only some report stays in the report with
+`"consensus": false`, the models that reported it, and LOW-confidence
+evidence, but it does not count toward the score, the verdict, or
+`--fail-on`. An agent can act on the agreed findings and look at the rest.
+Coverage comes from `--model` alone, so each compared model costs one
+drift-and-violations call, not a second full run. A compared model that
+fails is left out with a warning (`meta.models_failed`); `meta.models` lists
+the models that were compared.
+
+Measured on the eval corpus (4 cases, clean and seeded, 3 runs each; see
+`eval/README.md`), all through OpenRouter:
+
+| Run | Defects found | Clean runs flagged | Expected verdict | $ per check | Seconds |
+|---|---|---|---|---|---|
+| `deepseek-v4.1-flash` alone | 72/72 | 4/12 | 20/24 | 0.0024 | 15 |
+| `claude-sonnet-5.5` alone | 72/72 | 0/12 | 24/24 | 0.0278 | 13 |
+| `deepseek-v4.1-flash --compare` sonnet | 72/72 | 0/12 | 24/24 | 0.0125 | 16 |
+
+Sonnet did not confirm DeepSeek's habit of reporting unlisted helper
+functions as drift, so those findings were set aside and the clean runs
+passed, at under half of sonnet's price. Coverage still comes from
+`--model`, so its false gaps are DeepSeek's (3.2 per clean run in this
+run). Two models agreeing is a stricter test than one: a real defect that
+only one of them reports does not fail the gate, so compare models that
+each catch the defects on their own.
 
 ### Exit codes
 

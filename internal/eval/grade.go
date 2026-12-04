@@ -63,7 +63,6 @@ func GradeReport(c Case, seeded bool, r *schema.Report, specItems []spec.Item) G
 		Verdict:     r.Summary.Verdict,
 		Score:       r.Summary.Score,
 		Provisional: !r.Meta.CoverageComplete,
-		Findings:    len(r.Drift) + len(r.Violations),
 	}
 	type finding struct {
 		desc     string
@@ -71,13 +70,20 @@ func GradeReport(c Case, seeded bool, r *schema.Report, specItems []spec.Item) G
 		evidence []schema.Evidence
 		specID   string // violations only
 	}
+	// Only scored findings are graded: with --compare, those not every
+	// model reported do not affect the verdict, so they are not counted.
 	var findings []finding
 	for _, d := range r.Drift {
-		findings = append(findings, finding{"drift: " + d.Description, d.Severity, d.Evidence, ""})
+		if d.Scored() {
+			findings = append(findings, finding{"drift: " + d.Description, d.Severity, d.Evidence, ""})
+		}
 	}
 	for _, v := range r.Violations {
-		findings = append(findings, finding{"violation: " + v.Description, v.Severity, v.Evidence, v.SpecID})
+		if v.Scored() {
+			findings = append(findings, finding{"violation: " + v.Description, v.Severity, v.Evidence, v.SpecID})
+		}
 	}
+	g.Findings = len(findings)
 	for _, f := range findings {
 		if f.severity == schema.SeverityCritical {
 			g.Critical = true

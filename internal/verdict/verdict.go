@@ -46,27 +46,32 @@ func VerdictOrdinal(v schema.Verdict) int {
 //  4. Any PARTIAL, NOT_IMPLEMENTED, or UNCLEAR coverage (spec or plan) → PARTIALLY_ALIGNED
 //  5. Otherwise → ALIGNED
 //
+// Only scored findings count (see schema.DriftFinding.Scored): with
+// --compare, a finding that not every model reported is left out.
+//
 // Note on rule 2: CRITICAL drift represents unauthorized behavior of the highest
 // severity and is treated equivalently to a CRITICAL violation. This is an
 // intentional design decision documented in the PLAN.
 func DetermineVerdict(report *schema.PartialReport) schema.Verdict {
 	// Rule 1: CRITICAL violation.
 	for _, v := range report.Violations {
-		if v.Severity == schema.SeverityCritical {
+		if v.Scored() && v.Severity == schema.SeverityCritical {
 			return schema.VerdictViolation
 		}
 	}
 
 	// Rule 2: CRITICAL drift.
 	for _, d := range report.Drift {
-		if d.Severity == schema.SeverityCritical {
+		if d.Scored() && d.Severity == schema.SeverityCritical {
 			return schema.VerdictViolation
 		}
 	}
 
 	// Rule 3: Any drift.
-	if len(report.Drift) > 0 {
-		return schema.VerdictDriftDetected
+	for _, d := range report.Drift {
+		if d.Scored() {
+			return schema.VerdictDriftDetected
+		}
 	}
 
 	// Rule 4: Any non-IMPLEMENTED coverage.
@@ -89,10 +94,13 @@ func DetermineVerdict(report *schema.PartialReport) schema.Verdict {
 	return schema.VerdictAligned
 }
 
-// CountSeverities aggregates severity counts across all drift findings
-// and violations in the report.
+// CountSeverities aggregates severity counts across the scored drift
+// findings and violations in the report.
 func CountSeverities(report *schema.PartialReport) (critical, warn, info int) {
 	for _, d := range report.Drift {
+		if !d.Scored() {
+			continue
+		}
 		switch d.Severity {
 		case schema.SeverityCritical:
 			critical++
@@ -103,6 +111,9 @@ func CountSeverities(report *schema.PartialReport) (critical, warn, info int) {
 		}
 	}
 	for _, v := range report.Violations {
+		if !v.Scored() {
+			continue
+		}
 		switch v.Severity {
 		case schema.SeverityCritical:
 			critical++

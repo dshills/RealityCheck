@@ -283,3 +283,56 @@ func TestUsageLine(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareRendering(t *testing.T) {
+	no, yes := false, true
+	report := &schema.Report{
+		Summary: schema.Summary{Verdict: schema.VerdictDriftDetected},
+		Drift: []schema.DriftFinding{
+			{ID: "DRIFT-001", Severity: schema.SeverityWarn, Description: "agreed", Models: []string{"a:1", "b:2"}, Consensus: &yes,
+				Evidence: []schema.Evidence{{Path: "x.go", Symbol: "X"}}},
+			{ID: "DRIFT-002", Severity: schema.SeverityCritical, Description: "one model", Models: []string{"b:2"}, Consensus: &no,
+				Evidence: []schema.Evidence{{Path: "y.go", Symbol: "Y", Confidence: schema.ConfidenceLow}}},
+		},
+		Violations: []schema.Violation{{ID: "VIOLATION-001", SpecID: "SPEC-001", Severity: schema.SeverityCritical, Description: "one model", Models: []string{"a:1"}, Consensus: &no}},
+		Coverage:   schema.Coverage{Spec: []schema.SpecCoverageEntry{{ID: "SPEC-001", Status: schema.StatusNotImplemented}}},
+		Meta: schema.Meta{CoverageComplete: true, Models: []string{"a:1", "b:2"}, FindingsUnconfirmed: 2,
+			ModelsFailed: []schema.ModelFailure{{Model: "c:3", Error: "HTTP 500"}}},
+	}
+	a := BuildAgentReport(report)
+	if a.Summary.Unconfirmed != 2 || len(a.Drift) != 2 || a.Drift[0].Models != nil || !*a.Drift[0].Consensus ||
+		*a.Drift[1].Consensus || len(a.Drift[1].Models) != 1 || *a.Violations[0].Consensus {
+		t.Errorf("agent findings: %+v %+v", a.Drift, a.Violations)
+	}
+	// Only the agreed finding gets an action; the spec item an unconfirmed
+	// violation names still gets its own.
+	var acts []string
+	for _, act := range a.NextActions {
+		acts = append(acts, act.Action+" "+act.Ref)
+	}
+	if strings.Join(acts, ", ") != "remove_or_authorize DRIFT-001, implement SPEC-001" {
+		t.Errorf("next actions: %q", acts)
+	}
+	if len(a.Warnings) != 1 || !strings.Contains(a.Warnings[0], "c:3 failed") {
+		t.Errorf("warnings: %q", a.Warnings)
+	}
+	if line := SummaryLine(report); !strings.Contains(line, " unconfirmed=2") {
+		t.Errorf("summary line: %s", line)
+	}
+	md := RenderMarkdown(report)
+	for _, want := range []string{
+		"**Models compared:** a:1, b:2 — 2 findings not reported by every model are listed but not scored",
+		"**Compare failed:** c:3 — HTTP 500",
+		"**Reported by:** every model (a:1, b:2)",
+		"<strong>DRIFT-002</strong> [CRITICAL] (unconfirmed) — one model",
+		"**Reported by:** b:2 only — not scored",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	plain := RenderMarkdown(&schema.Report{Drift: []schema.DriftFinding{{ID: "DRIFT-001", Severity: schema.SeverityWarn}}})
+	if strings.Contains(plain, "Reported by") || strings.Contains(plain, "unconfirmed") || strings.Contains(plain, "Models compared") {
+		t.Error("a single-model report shows nothing about comparing")
+	}
+}

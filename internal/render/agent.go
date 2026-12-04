@@ -55,6 +55,9 @@ type AgentSummary struct {
 	Cached   bool           `json:"cached,omitempty"`
 	// Baselined counts findings the baseline accepted and left out.
 	Baselined int `json:"baselined,omitempty"`
+	// Unconfirmed counts the findings that not every compared model
+	// reported (--compare); they are listed but not scored.
+	Unconfirmed int `json:"unconfirmed,omitempty"`
 }
 
 // AgentDelta compares the findings with the previous run of the same
@@ -100,6 +103,11 @@ type AgentDrift struct {
 	Description    string          `json:"description"`
 	Evidence       []string        `json:"evidence,omitempty"`
 	Recommendation string          `json:"recommendation,omitempty"`
+	// Consensus and Models are set when models were compared: whether every
+	// model reported the finding, and which did. A finding without consensus
+	// is not scored and gets no next action.
+	Consensus *bool    `json:"consensus,omitempty"`
+	Models    []string `json:"models,omitempty"`
 }
 
 // AgentViolation is a violation of a spec constraint.
@@ -113,6 +121,8 @@ type AgentViolation struct {
 	Description string          `json:"description"`
 	Evidence    []string        `json:"evidence,omitempty"`
 	Blocking    bool            `json:"blocking"`
+	Consensus   *bool           `json:"consensus,omitempty"`
+	Models      []string        `json:"models,omitempty"`
 }
 
 // AgentAction is one step toward alignment. Ref is the finding or item ID,
@@ -161,7 +171,8 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 			Info:     report.Summary.InfoCount,
 			Cached:   report.Meta.Cached,
 
-			Baselined: report.Meta.FindingsBaselined,
+			Baselined:   report.Meta.FindingsBaselined,
+			Unconfirmed: report.Meta.FindingsUnconfirmed,
 		},
 		Warnings:   agentWarnings(report.Meta, report.Input.Since),
 		Gaps:       []AgentGap{},
@@ -182,7 +193,7 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 	// so it gets no implement/complete action of its own.
 	violated := map[string]bool{}
 	for _, v := range report.Violations {
-		if v.SpecID != "" {
+		if v.SpecID != "" && v.Scored() {
 			violated[v.SpecID] = true
 		}
 	}
@@ -226,12 +237,14 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 		a.Drift = append(a.Drift, AgentDrift{
 			ID: d.ID, Fingerprint: d.Fingerprint, Delta: d.Delta, Severity: d.Severity, Description: clip(d.Description),
 			Evidence: evidenceList(d.Evidence), Recommendation: clip(d.Recommendation),
+			Consensus: d.Consensus, Models: unconfirmedModels(d.Models, d.Scored()),
 		})
 	}
 	for _, v := range report.Violations {
 		av := AgentViolation{
 			ID: v.ID, Fingerprint: v.Fingerprint, Delta: v.Delta, Severity: v.Severity, SpecID: v.SpecID, Description: clip(v.Description),
 			Evidence: evidenceList(v.Evidence), Blocking: v.Blocking,
+			Consensus: v.Consensus, Models: unconfirmedModels(v.Models, v.Scored()),
 		}
 		if v.SpecID != "" {
 			av.Lines = lines(v.SpecReference)
@@ -245,12 +258,12 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 	var actions []AgentAction
 	for rank := 0; rank <= len(severityRank); rank++ {
 		for _, v := range report.Violations {
-			if severityOrder(v.Severity) == rank {
+			if v.Scored() && severityOrder(v.Severity) == rank {
 				actions = append(actions, AgentAction{Action: ActionFix, Ref: v.ID, Target: firstTarget(v.Evidence)})
 			}
 		}
 		for _, d := range report.Drift {
-			if severityOrder(d.Severity) == rank {
+			if d.Scored() && severityOrder(d.Severity) == rank {
 				actions = append(actions, AgentAction{Action: ActionRemoveOrAuthorize, Ref: d.ID, Target: firstTarget(d.Evidence)})
 			}
 		}
@@ -298,6 +311,9 @@ func SummaryLine(report *schema.Report) string {
 	if n := report.Meta.FindingsBaselined; n > 0 {
 		line += fmt.Sprintf(" baselined=%d", n)
 	}
+	if n := report.Meta.FindingsUnconfirmed; n > 0 {
+		line += fmt.Sprintf(" unconfirmed=%d", n)
+	}
 	if !report.Meta.CoverageComplete {
 		line += " provisional"
 	}
@@ -311,6 +327,9 @@ func SummaryLine(report *schema.Report) string {
 // the report can be trusted.
 func agentWarnings(m schema.Meta, since string) []string {
 	var w []string
+	for _, mf := range m.ModelsFailed {
+		w = append(w, fmt.Sprintf("compare: %s failed and is not in the consensus: %s", mf.Model, clip(mf.Error)))
+	}
 	if m.FindingsOutOfScope > 0 {
 		w = append(w, fmt.Sprintf("scope: %d drift/violation findings outside the files changed since %s were left out", m.FindingsOutOfScope, since))
 	}
@@ -333,6 +352,15 @@ func agentWarnings(m schema.Meta, since string) []string {
 		w = append(w, "Go doc comments were omitted to fit the inventory limit")
 	}
 	return w
+}
+
+// unconfirmedModels lists the models that reported a finding without
+// consensus; a finding every model reported needs no list.
+func unconfirmedModels(models []string, scored bool) []string {
+	if scored {
+		return nil
+	}
+	return models
 }
 
 // lines formats a reference's line range: "12" or "12-14"; empty if unset.
