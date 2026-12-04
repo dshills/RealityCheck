@@ -110,6 +110,7 @@ func baseFlags(t *testing.T, fixture string) checkFlags {
 		maxTokens:   4096,
 		temperature: 0.2,
 		offline:     true, // skip API key pre-flight in tests
+		concurrency: llm.DefaultConcurrency,
 	}
 }
 

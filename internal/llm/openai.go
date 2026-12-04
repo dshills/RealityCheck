@@ -76,7 +76,12 @@ func (p *openaiProvider) Complete(
 // json_schema response format. With markCache, a cache request is sent as
 // cache_control markers on content parts, as OpenRouter takes them for the
 // models that cache only marked prefixes.
-func openaiParams(model string, req Request, markCache bool) (openai.ChatCompletionNewParams, error) {
+//
+// With keyCache, a cache request names a prompt_cache_key, as OpenAI takes
+// it: requests sharing a long prefix are routed by it to where that prefix
+// is cached, which the batches of one run (§30), each starting with the
+// same documents, otherwise often miss.
+func openaiParams(model string, req Request, markCache, keyCache bool) (openai.ChatCompletionNewParams, error) {
 	params := openai.ChatCompletionNewParams{
 		Model:               shared.ChatModel(model),
 		MaxCompletionTokens: openai.Int(int64(req.MaxTokens)),
@@ -94,6 +99,9 @@ func openaiParams(model string, req Request, markCache bool) (openai.ChatComplet
 		// code does. A session named by the cached prefix keeps reruns over
 		// changed code on the provider that holds it.
 		params.SetExtraFields(map[string]any{"session_id": cacheSession(model, req)})
+	}
+	if keyCache && req.Cache {
+		params.PromptCacheKey = openai.String(cacheSession(model, req))
 	}
 	if req.Schema != nil {
 		schema, err := req.Schema.JSON()
@@ -122,12 +130,13 @@ func cacheMarkedMessages(req Request) []openai.ChatCompletionMessageParamUnion {
 		part.SetExtraFields(map[string]any{"cache_control": map[string]any{"type": "ephemeral"}})
 		return part
 	}
-	user := []openai.ChatCompletionContentPartUnionParam{openai.TextContentPart(req.User)}
-	if req.CachePrefix > 0 && req.CachePrefix <= len(req.User) {
-		prefix := marked(req.User[:req.CachePrefix])
-		user = []openai.ChatCompletionContentPartUnionParam{{OfText: &prefix}}
-		if rest := req.User[req.CachePrefix:]; rest != "" {
-			user = append(user, openai.TextContentPart(rest))
+	var user []openai.ChatCompletionContentPartUnionParam
+	for _, p := range cacheParts(req) {
+		if p.marked {
+			part := marked(p.text)
+			user = append(user, openai.ChatCompletionContentPartUnionParam{OfText: &part})
+		} else {
+			user = append(user, openai.TextContentPart(p.text))
 		}
 	}
 	return []openai.ChatCompletionMessageParamUnion{
@@ -158,7 +167,7 @@ func (p *openaiProvider) marksCache() bool {
 // the default temperature; when the API rejects it, the request is retried
 // once without one.
 func (p *openaiProvider) Generate(ctx context.Context, req Request) (Response, error) {
-	params, err := openaiParams(p.model, req, p.marksCache())
+	params, err := openaiParams(p.model, req, p.marksCache(), p.name == "openai")
 	if err != nil {
 		return Response{}, err
 	}

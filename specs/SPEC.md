@@ -125,11 +125,14 @@ Flag	Description
 --changed-only	Same as --since HEAD: only uncommitted changes (§27)
 --prompt-cache	Mark the system prompt, spec, and plan for providers that cache only marked prompts (default true; §18)
 --timeout <duration>	Limit on the run's model calls, retries included (default 10m; 0 for none; §18)
+--coverage-batch <n>	Assess coverage in batches of n required items when there are more than n (default 40; 0 for one call; §30)
+--concurrency <n>	Model calls in flight at once in a batched run (default 4; §30)
+--coverage-model <model>	Model, of the same provider, that assesses coverage while --model reports drift and violations (§30)
 --offline	Skip the API key pre-flight check (for an injected provider or cached data)
 --verbose	Execution tracing
 --debug	Dump redacted prompt
 
-Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value, or a negative --timeout, exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, --baseline, --timeout, and --prompt-cache also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE, REALITYCHECK_TIMEOUT, REALITYCHECK_PROMPT_CACHE). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number or a REALITYCHECK_TIMEOUT value that does not parse as a Go duration (such as 5m or 90s). Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
+Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value, a negative --timeout or --coverage-batch, or a --concurrency below 1, exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, --baseline, --timeout, --prompt-cache, --coverage-batch, --concurrency, and --coverage-model also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE, REALITYCHECK_TIMEOUT, REALITYCHECK_PROMPT_CACHE, REALITYCHECK_COVERAGE_BATCH, REALITYCHECK_CONCURRENCY, REALITYCHECK_COVERAGE_MODEL). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_COVERAGE_BATCH, or REALITYCHECK_CONCURRENCY value that does not parse as a number or a REALITYCHECK_TIMEOUT value that does not parse as a Go duration (such as 5m or 90s). Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
 
 ⸻
 
@@ -244,6 +247,7 @@ meta fields:
 	•	coverage_complete — always present. false when the tool filled any coverage entry the model did not provide (§18); the score and verdict are then provisional.
 	•	unevaluated_count — number of coverage entries the tool filled; omitted when 0.
 	•	response_truncated — a model response hit --max-tokens and only its complete prefix was used; omitted when false.
+	•	coverage_batches — how many calls assessed coverage apart from drift and violations (§30); omitted when the run made one call for everything. coverage_model — the model those calls used, when --coverage-model named one other than model; omitted otherwise.
 	•	inventory_signatures_omitted — Go symbols were listed by name only to fit the inventory cap (§19); omitted when false.
 	•	inventory_truncated, inventory_symbols_omitted, inventory_tests_omitted, inventory_files_omitted — part of the inventory was left out to fit the cap, and how many entries of each kind; omitted when false or 0.
 	•	cached — the result came from the result cache and no model call was made (§23); omitted when false.
@@ -443,8 +447,9 @@ Prompt caching
 With --prompt-cache (the default; REALITYCHECK_PROMPT_CACHE; CheckOptions.DisablePromptCache turns it off), the first call and the repair call ask providers that cache only marked prompts to cache the system prompt and the stable start of the user prompt:
 	•	anthropic: the system block and a first user text block holding the legend, spec, and plan carry cache_control {"type": "ephemeral"} (a 5-minute cache); the rest of the user prompt follows in a second block.
 	•	openrouter with an anthropic/ model: the system and user messages are sent as content parts carrying the same markers, and the request names a session_id, "realitycheck-" and a hash of the model and the cached text, so OpenRouter keeps reruns over changed code on the upstream that holds the cache. Other OpenRouter models get neither.
-	•	openai and google, and other OpenRouter models, cache a repeated prefix on their own and get no markers.
-The coverage follow-up and source verification have prompts of their own and are never marked, since a cache write that is never read costs more than an uncached prompt. A cache write costs Anthropic's 1.25× input price and a read 0.1×, so a run that is not repeated within 5 minutes pays a quarter more for the cached part, and a repair or rerun pays a tenth. Markers change neither the prompt text nor the result cache key (§23). Cached and written tokens are reported in meta.usage (§10).
+	•	openai caches a repeated prefix on its own; the request names a prompt_cache_key, the same hash as the OpenRouter session_id, which OpenAI uses to route requests sharing a prefix to where it is cached. (On this repository's 44K-token prompts, gpt-6.1-sol reported no cache reads with or without it.)
+	•	google, and other OpenRouter models, cache a repeated prefix on their own and get no markers.
+In a batched run (§30), the findings pass, its repair, and every coverage batch are marked the same way. The batches share their system prompt and everything in the user prompt up to their closing instruction, so each also carries a second marker at the end of the inventory (Anthropic allows four). The coverage follow-up and source verification have prompts of their own and are never marked, since a cache write that is never read costs more than an uncached prompt. A cache write costs Anthropic's 1.25× input price and a read 0.1×, so a run that is not repeated within 5 minutes pays a quarter more for the cached part, and a repair or rerun pays a tenth. Markers change neither the prompt text nor the result cache key (§23). Cached and written tokens are reported in meta.usage (§10).
 
 Output Rules
 	•	JSON only
@@ -459,7 +464,7 @@ Validation
 	•	Schema validation
 	•	Evidence path and symbol check (§9)
 	•	Coverage completeness check
-	•	At most one follow-up model call per run: either a repair attempt or a coverage follow-up, never both. --include-source=cited adds one verification call after them (§28)
+	•	At most one follow-up model call per run: either a repair attempt or a coverage follow-up, never both. --include-source=cited adds one verification call after them (§28). A batched run (§30) follows its own rules
 
 A response that is not valid JSON, or that lacks coverage.spec or coverage.plan, triggers the repair attempt: one call that sends the validation errors back and asks for corrected JSON. If the repaired response is still invalid, the run exits 5. Invalid evidence and invalid violation spec_ids do not trigger repair; they are downgraded (§9, §14).
 
@@ -584,7 +589,7 @@ with, in this order, “ new=<n> resolved=<n>” appended when the report has a 
 
 check caches complete results on disk so that repeat runs over unchanged input make no model call.
 	•	Location: $XDG_CACHE_HOME/realitycheck when XDG_CACHE_HOME is set and absolute, otherwise realitycheck under the platform’s user cache directory.
-	•	Key: a SHA-256 hash over the exact prompts (which hold the spec and plan items, the code inventory, the profile, and strict mode), the full code index that evidence is checked against, provider, model, temperature, max tokens, structured output, and a hash of the running realitycheck binary. Any change to these misses the cache; edits that leave the inventory unchanged (comments, function bodies, document contents) hit it. When the binary cannot be read, the run is not cached.
+	•	Key: a SHA-256 hash over the exact prompts (which hold the spec and plan items, the code inventory, the profile, and strict mode), the full code index that evidence is checked against, provider, model, temperature, max tokens, structured output, --coverage-batch, --coverage-model, and a hash of the running realitycheck binary. Any change to these misses the cache; edits that leave the inventory unchanged (comments, function bodies, document contents) hit it. When the binary cannot be read, the run is not cached.
 	•	A stored result is used only if it passes the same validation as a model response and covers exactly the run’s required items; otherwise it is a miss.
 	•	A hit returns the stored findings with meta.cached set to true; strict escalation, scoring, verdict, severity filtering, and rendering still run.
 	•	Results with meta.coverage_complete false are never stored.
@@ -687,4 +692,28 @@ Baseline:
 	•	baseline add looks each fingerprint up in the remembered runs of the code root (--code-root, default cwd), newest first, and records every finding with that fingerprint in the first run that has it (one issue reported as both drift and a violation shares a fingerprint), with its locations, description, and the --reason text. A prefix of at least 6 hex digits is accepted when it matches one fingerprint in that run; a prefix matching several exits 3 rather than falling back to an older run; re-adding a finding updates it and keeps its reason unless a new one is given. --all adds every finding of the most recent run of the code root. A fingerprint not found in any remembered run, giving both or neither of fingerprints and --all, or no remembered run exits 3.
 	•	baseline remove drops entries by fingerprint and exits 3 for one not in the baseline. baseline show lists the entries, or prints the file with --json.
 	•	Every baseline command takes --baseline <file> (default .realitycheck-baseline.json in the code root) and writes entries sorted by fingerprint so the file diffs cleanly. A missing default file is an empty baseline; add creates a missing file, while show and remove exit 3 when a file named with --baseline does not exist.
+
+⸻
+
+30. Batched Coverage
+
+One call that returns coverage for hundreds of items is slow, since output tokens dominate a call's time, and is the call most often cut off at --max-tokens. When the spec and plan have more required items (those that need coverage) than --coverage-batch (default 40; REALITYCHECK_COVERAGE_BATCH; CheckOptions.CoverageBatch), the run splits:
+	•	A findings pass reports drift and violations only, with the system prompt of §18 minus the coverage rules and an output schema of drift and violations only. Its user prompt is the single call's, closing with an instruction that coverage is assessed in separate calls.
+	•	Coverage batches assess the required items, spec items first and then plan steps, in document order, at most --coverage-batch per call. Every batch gets the same system prompt, holding the §18 rules and the coverage schema, and the same user prompt as the findings pass: the legend, the full spec and plan, the scope, and the full code inventory. Only the closing differs, naming the IDs this batch assesses, which must be answered with exactly one entry each and no other.
+	•	At most --concurrency calls (default 4; REALITYCHECK_CONCURRENCY; CheckOptions.Concurrency) are in flight at once. The findings pass is given the first slot.
+	•	With --prompt-cache, on a provider that caches marked prefixes (anthropic, or an anthropic/ model through openrouter), the first batch runs alone beside the findings pass, and the other batches start once it has finished, so they read the shared system prompt, documents, and inventory from the cache instead of each writing them. Otherwise every batch starts as soon as a slot is free.
+	•	--coverage-model <model> (REALITYCHECK_COVERAGE_MODEL; CheckOptions.CoverageModel) sends the batches and the coverage follow-up to another model of the same provider, typically a faster, cheaper one, while --model makes the findings pass, its repair, and source verification. When it names a model other than --model, coverage is split off even when the items fit in one batch. meta.coverage_model records it, and meta.usage totals both models.
+	•	--coverage-batch 0 makes one call for everything, as in §18, unless --coverage-model forces the split; then all items go in one batch.
+
+Validation and failures:
+	•	The findings pass is validated like the single call, minus the coverage checks, and has the same single repair attempt. When it fails (provider error, truncation before drift and violations are complete, or invalid output after the repair), the run fails with the same exit code as the single call, and the batches still running are cancelled.
+	•	A batch's entries are validated as the coverage follow-up's are (§18); entries for IDs outside the batch, duplicates, and invalid statuses are dropped, with a warning under --verbose or --debug. A batch that fails or returns unusable output is reported as a warning and does not fail the run.
+	•	After all batches, items still without an entry go to one coverage follow-up call, as in §18, then to placeholders, with meta.coverage_complete false.
+	•	meta.response_truncated is set when the findings pass or any batch was cut off and its complete prefix used.
+	•	meta.coverage_batches records the number of batches.
+	•	--timeout bounds all of the run's calls together. Running out during the findings pass or its repair exits 4, as for the single call; running out during the batches or the follow-up leaves their items to placeholders and a provisional report.
+
+In the library, CheckOptions.CoverageBatch zero means the CLI default and a negative value one call for everything; CheckOptions.Concurrency zero means the CLI default and a negative value is an input error.
+
+With 40 or fewer required items and no --coverage-model, the run is the single call of §18, with unchanged prompts.
 

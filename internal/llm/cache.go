@@ -55,6 +55,7 @@ func cacheKey(sysPrompt, userPrompt string, index codeindex.Index, opts Options)
 		strconv.FormatBool(opts.Strict),
 		sysPrompt, userPrompt, string(indexJSON),
 		strconv.FormatBool(opts.IncludeSource), source,
+		strconv.Itoa(max(opts.CoverageBatch, 0)), opts.CoverageModel,
 	)
 }
 

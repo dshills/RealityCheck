@@ -190,30 +190,41 @@ func coverageNode() *schemaNode {
 
 func severityNode() *schemaNode { return enumNode("INFO", "WARN", "CRITICAL") }
 
+func driftProp() schemaProp {
+	return prop("drift", arrayNode(objectNode(
+		prop("id", stringNode("DRIFT-001, DRIFT-002, ...")),
+		prop("severity", severityNode()),
+		prop("description", stringNode("")),
+		prop("evidence", evidenceNode()),
+		prop("why_unjustified", stringNode("")),
+		prop("impact", stringNode("")),
+		prop("recommendation", stringNode("")),
+	)))
+}
+
+func violationsProp() schemaProp {
+	return prop("violations", arrayNode(objectNode(
+		prop("id", stringNode("VIOLATION-001, VIOLATION-002, ...")),
+		prop("severity", severityNode()),
+		prop("description", stringNode("")),
+		prop("spec_id", stringNode("The SPEC ID the code contradicts")),
+		prop("evidence", evidenceNode()),
+		prop("impact", stringNode("")),
+		prop("blocking", &schemaNode{typ: "boolean"}),
+	)))
+}
+
 // reportSchema constrains the main analysis response. Findings come first.
 var reportSchema = &OutputSchema{
 	Name: "realitycheck_report",
-	root: objectNode(
-		prop("drift", arrayNode(objectNode(
-			prop("id", stringNode("DRIFT-001, DRIFT-002, ...")),
-			prop("severity", severityNode()),
-			prop("description", stringNode("")),
-			prop("evidence", evidenceNode()),
-			prop("why_unjustified", stringNode("")),
-			prop("impact", stringNode("")),
-			prop("recommendation", stringNode("")),
-		))),
-		prop("violations", arrayNode(objectNode(
-			prop("id", stringNode("VIOLATION-001, VIOLATION-002, ...")),
-			prop("severity", severityNode()),
-			prop("description", stringNode("")),
-			prop("spec_id", stringNode("The SPEC ID the code contradicts")),
-			prop("evidence", evidenceNode()),
-			prop("impact", stringNode("")),
-			prop("blocking", &schemaNode{typ: "boolean"}),
-		))),
-		prop("coverage", coverageNode()),
-	),
+	root: objectNode(driftProp(), violationsProp(), prop("coverage", coverageNode())),
+}
+
+// findingsOutputSchema constrains the findings pass of a run whose coverage
+// is assessed in batches: drift and violations only.
+var findingsOutputSchema = &OutputSchema{
+	Name: "realitycheck_findings",
+	root: objectNode(driftProp(), violationsProp()),
 }
 
 // completionSchema constrains the coverage completion response.

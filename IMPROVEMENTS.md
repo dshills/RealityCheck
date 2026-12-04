@@ -145,6 +145,22 @@ There is no eviction yet: `cache show` reports the size, `cache clear` empties i
 
 ### 8. Chunked, parallel coverage + single drift pass
 **Speed · Accuracy**
+**Status: done.** `--coverage-batch` (default 40), `--concurrency` (default
+4), and `--coverage-model`. Above 40 required items, a findings pass and
+coverage batches run concurrently, each with the full documents and
+inventory; IDs need no renumbering, since one pass reports all findings. On
+this repo (281 items, 8 batches): gpt-6.1-sol 457 → 192 s; sonnet-5.5 via
+OpenRouter 274 → 117–143 s at $0.56 → $1.01, same verdicts. Batches repeat
+the prompt and write ~50% more output; on Anthropic they share two cache
+marks (documents, inventory) and wait for the first batch to write them, which
+cut the batched sonnet run from $1.31 to $1.01. OpenAI reported no cache reads
+on these prompts. The eval forced into batches (`--coverage-batch 10`):
+sonnet-5.5 found every defect, flagged no clean run, and gave 2.1–2.4 false
+gaps per clean run (1.7–2.4 with one call); deepseek-v4.1-flash found every
+defect but marked more clean items PARTIAL (3.8 per clean run, 1.4–2.3 with
+one call). Batching sends more requests per minute: 15 of 48 sonnet checks hit
+OpenRouter's 20-per-minute limit for new accounts, whose reset time
+(X-RateLimit-Reset in the error body) the retry policy does not yet read.
 - Split normative items into batches (~40 items) and classify coverage per
   batch concurrently, each with the full inventory. Run one separate pass for
   drift + violations with the full spec/plan. Merge deterministically; IDs are

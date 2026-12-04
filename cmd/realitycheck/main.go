@@ -102,6 +102,9 @@ type checkFlags struct {
 	changedOnly       bool
 	timeout           time.Duration
 	promptCache       bool
+	coverageBatch     int
+	concurrency       int
+	coverageModel     string
 	// cacheDir is where results are cached; empty disables the cache. The
 	// command sets it from --no-cache and the environment, so a checkFlags
 	// built directly (as in tests) never touches the user's cache.
@@ -159,6 +162,9 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().Float64Var(&f.temperature, "temperature", 0.2, "LLM temperature (env: REALITYCHECK_LLM_TEMPERATURE)")
 	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-opus-4-6 / gpt-4o / anthropic/claude-sonnet-5.5 for openrouter / gemini-2.5-flash) (env: REALITYCHECK_LLM_MODEL)")
 	cmd.Flags().BoolVar(&f.promptCache, "prompt-cache", true, "ask providers that cache only marked prompts (Anthropic, directly or through OpenRouter) to cache the system prompt, spec, and plan, so a repair and a rerun within 5 minutes read them at a tenth of the price; a run that is not repeated pays 25% more for them (env: REALITYCHECK_PROMPT_CACHE)")
+	cmd.Flags().IntVar(&f.coverageBatch, "coverage-batch", llm.DefaultCoverageBatch, "when the spec and plan have more required items than this, assess coverage in batches of this many, concurrently, apart from one call for drift and violations; 0 for one call for everything (env: REALITYCHECK_COVERAGE_BATCH)")
+	cmd.Flags().IntVar(&f.concurrency, "concurrency", llm.DefaultConcurrency, "model calls in flight at once when coverage is assessed in batches (env: REALITYCHECK_CONCURRENCY)")
+	cmd.Flags().StringVar(&f.coverageModel, "coverage-model", "", "model for coverage (same provider), e.g. a faster, cheaper one, while --model reports drift and violations; coverage is then always assessed apart (env: REALITYCHECK_COVERAGE_MODEL)")
 	cmd.Flags().DurationVar(&f.timeout, "timeout", llm.DefaultTimeout, "limit on the run's model calls, retries included (e.g. 5m, 90s); 0 for none (env: REALITYCHECK_TIMEOUT)")
 	cmd.Flags().BoolVar(&f.offline, "offline", false, "skip API key pre-flight check; use when operating with an injected mock provider or cached data")
 	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
@@ -202,6 +208,9 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_BASELINE            --baseline
 //	REALITYCHECK_TIMEOUT             --timeout (a Go duration such as 5m)
 //	REALITYCHECK_PROMPT_CACHE        --prompt-cache (false/0/no to disable)
+//	REALITYCHECK_COVERAGE_BATCH      --coverage-batch
+//	REALITYCHECK_CONCURRENCY         --concurrency
+//	REALITYCHECK_COVERAGE_MODEL      --coverage-model
 func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr := func(flagName string, dst *string, envKey string) {
 		if !cmd.Flags().Changed(flagName) {
@@ -220,6 +229,7 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr("since", &f.since, "REALITYCHECK_SINCE")
 	envStr("include-source", &f.includeSource, "REALITYCHECK_INCLUDE_SOURCE")
 	envStr("baseline", &f.baseline, "REALITYCHECK_BASELINE")
+	envStr("coverage-model", &f.coverageModel, "REALITYCHECK_COVERAGE_MODEL")
 
 	if !cmd.Flags().Changed("temperature") {
 		if v := os.Getenv("REALITYCHECK_LLM_TEMPERATURE"); v != "" {
@@ -235,13 +245,18 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 			}
 		}
 	}
-	if !cmd.Flags().Changed("max-tokens") {
-		if v := os.Getenv("REALITYCHECK_LLM_MAX_TOKENS"); v != "" {
-			if n, err := strconv.Atoi(v); err == nil {
-				f.maxTokens = n
+	envInt := func(flagName string, dst *int, envKey string) {
+		if !cmd.Flags().Changed(flagName) {
+			if v := os.Getenv(envKey); v != "" {
+				if n, err := strconv.Atoi(v); err == nil {
+					*dst = n
+				}
 			}
 		}
 	}
+	envInt("max-tokens", &f.maxTokens, "REALITYCHECK_LLM_MAX_TOKENS")
+	envInt("coverage-batch", &f.coverageBatch, "REALITYCHECK_COVERAGE_BATCH")
+	envInt("concurrency", &f.concurrency, "REALITYCHECK_CONCURRENCY")
 	envBool := func(flagName string, dst *bool, envKey string) {
 		if cmd.Flags().Changed(flagName) {
 			return
@@ -322,6 +337,12 @@ func runCheck(ctx context.Context, f checkFlags) error {
 	}
 	if f.timeout < 0 {
 		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --timeout must not be negative, got %s", f.timeout)}
+	}
+	if f.coverageBatch < 0 {
+		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --coverage-batch must not be negative, got %d", f.coverageBatch)}
+	}
+	if f.concurrency < 1 {
+		return &exitError{exitCodeBadInput, fmt.Sprintf("error: --concurrency must be at least 1, got %d", f.concurrency)}
 	}
 	if f.changedOnly {
 		if f.since != "" {
@@ -428,6 +449,9 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		SourceRoot:       f.codeRoot,
 		Timeout:          f.timeout,
 		PromptCache:      f.promptCache,
+		CoverageBatch:    f.coverageBatch,
+		Concurrency:      f.concurrency,
+		CoverageModel:    f.coverageModel,
 		Warnf: func(format string, args ...any) {
 			if f.verbose || f.debug {
 				fmt.Fprintf(os.Stderr, "warning: "+format+"\n", args...)

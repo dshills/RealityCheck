@@ -187,6 +187,11 @@ type Meta struct {
 	// limit and only its complete prefix was used. Raising --max-tokens
 	// usually reduces UnevaluatedCount.
 	ResponseTruncated bool `json:"response_truncated,omitempty"`
+	// CoverageBatches is how many calls assessed coverage, apart from the
+	// findings pass, when it was split into batches; CoverageModel, the model
+	// they used when it was not Model.
+	CoverageBatches int    `json:"coverage_batches,omitempty"`
+	CoverageModel   string `json:"coverage_model,omitempty"`
 	// InventoryDocsOmitted is true when the code inventory left out Go doc
 	// comment summaries to fit its size limit.
 	InventoryDocsOmitted bool `json:"inventory_docs_omitted,omitempty"`

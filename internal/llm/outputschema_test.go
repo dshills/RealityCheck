@@ -117,7 +117,7 @@ func TestAnthropicParams_PreserveSchemaOrder(t *testing.T) {
 }
 
 func TestOpenAIParams_PreserveSchemaOrder(t *testing.T) {
-	params, err := openaiParams("m", Request{System: "s", User: "u", MaxTokens: 10, Temperature: 0.2, Schema: reportSchema}, false)
+	params, err := openaiParams("m", Request{System: "s", User: "u", MaxTokens: 10, Temperature: 0.2, Schema: reportSchema}, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

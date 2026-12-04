@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,8 +62,37 @@ type Request struct {
 	// (Anthropic, directly or through OpenRouter) to cache the system
 	// prompt and the first CachePrefix bytes of User, the part that stays
 	// the same from run to run. Providers that cache on their own ignore it.
+	//
+	// CacheShared, when beyond CachePrefix, marks User up to it as well: the
+	// part that the calls of one run share (the inventory, for the coverage
+	// batches of §30) but a later run over changed code does not.
 	Cache       bool
 	CachePrefix int
+	CacheShared int
+}
+
+// cacheParts splits req.User at its cache marks: each part, and whether a
+// marker ends it. Without Cache, or a valid CachePrefix, it is one unmarked
+// part.
+func cacheParts(req Request) []cachePart {
+	if !req.Cache || req.CachePrefix <= 0 || req.CachePrefix > len(req.User) {
+		return []cachePart{{text: req.User}}
+	}
+	parts := []cachePart{{text: req.User[:req.CachePrefix], marked: true}}
+	rest := req.CachePrefix
+	if req.CacheShared > req.CachePrefix && req.CacheShared <= len(req.User) {
+		parts = append(parts, cachePart{text: req.User[req.CachePrefix:req.CacheShared], marked: true})
+		rest = req.CacheShared
+	}
+	if rest < len(req.User) {
+		parts = append(parts, cachePart{text: req.User[rest:]})
+	}
+	return parts
+}
+
+type cachePart struct {
+	text   string
+	marked bool
 }
 
 // Response is a model reply.
@@ -92,10 +122,15 @@ type Usage struct {
 
 // meter wraps a provider, repeats calls that fail transiently
 // (callWithRetry), and totals the usage of every call made through it: the
-// first call, a repair, and a coverage follow-up alike.
+// first call, a repair, coverage batches, and a coverage follow-up alike.
+// It is safe for concurrent use. A meter made by withProvider adds to the
+// totals of the one it was made from.
 type meter struct {
-	p           Provider
-	warnf       func(string, ...any)
+	p      Provider
+	warnf  func(string, ...any)
+	parent *meter
+
+	mu          sync.Mutex
 	calls       int
 	retries     int
 	in, out     int64
@@ -116,6 +151,22 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 		warnf = func(string, ...any) {}
 	}
 	resp, retries, maybeCharged, err := callWithRetry(ctx, warnf, func() (Response, error) { return generate(ctx, m.p, req) })
+	m.record(resp, retries, maybeCharged, err)
+	return resp, err
+}
+
+// withProvider returns a meter for p whose calls count in m's totals.
+func (m *meter) withProvider(p Provider) *meter {
+	return &meter{p: p, warnf: m.warnf, parent: m}
+}
+
+func (m *meter) record(resp Response, retries int, maybeCharged bool, err error) {
+	if m.parent != nil {
+		m.parent.record(resp, retries, maybeCharged, err)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.calls++
 	m.retries += retries
 	if maybeCharged {
@@ -127,7 +178,7 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 		// A failed call may still have been charged, and its tokens are
 		// unknown, so the run's total cost is unknown too.
 		m.costUnknown = true
-		return resp, err
+		return
 	}
 	m.in += resp.Usage.InputTokens
 	m.out += resp.Usage.OutputTokens
@@ -138,11 +189,15 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 	} else {
 		m.costUnknown = true
 	}
-	return resp, nil
 }
 
 // usage reports the totals; the cost only when every call reported one.
 func (m *meter) usage() *schema.Usage {
+	if m.parent != nil {
+		return m.parent.usage()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	u := &schema.Usage{Calls: m.calls, Retries: m.retries, InputTokens: m.in, OutputTokens: m.out, CacheReadTokens: m.cacheRead, CacheWriteTokens: m.cacheWrite}
 	if m.calls > 0 && !m.costUnknown {
 		cost := m.cost
@@ -204,6 +259,19 @@ type Options struct {
 	// a coverage follow-up or source verification is skipped as if it had
 	// failed. Zero: no limit beyond ctx.
 	Timeout time.Duration
+	// CoverageBatch is how many required spec and plan items one coverage
+	// call assesses. When there are more, drift and violations come from a
+	// findings pass of their own and coverage from batches of this size,
+	// all with the full documents and inventory, run concurrently. Zero or
+	// less: one call for everything.
+	CoverageBatch int
+	// Concurrency bounds the model calls of a batched run in flight at
+	// once; less than 1 means 1.
+	Concurrency int
+	// CoverageModel, if set and not Model, assesses coverage, in batches
+	// even when the items fit in one, while Model reports drift and
+	// violations.
+	CoverageModel string
 	// Cache, if set, stores complete results and returns them, marked
 	// Meta.Cached, for runs whose prompts, options, code index, and tool
 	// build are unchanged. It may be nil.
@@ -238,6 +306,15 @@ func (o Options) cachedRequest(system, user string, prefix int, schema *OutputSc
 	r := o.request(system, user, schema)
 	if o.PromptCache {
 		r.Cache, r.CachePrefix = true, prefix
+	}
+	return r
+}
+
+// sharedCacheRequest is cachedRequest with user also marked up to shared.
+func (o Options) sharedCacheRequest(system, user string, prefix, shared int, schema *OutputSchema) Request {
+	r := o.cachedRequest(system, user, prefix, schema)
+	if r.Cache {
+		r.CacheShared = shared
 	}
 	return r
 }
@@ -290,16 +367,10 @@ func Analyze(
 ) (*schema.PartialReport, error) {
 	sysPrompt := buildSystemPrompt(prof, opts.Strict)
 	inventory := index.Render()
-	prefix, rest := buildUserPromptParts(specItems, planItems, inventory.Text, opts.Scope)
-	userPrompt := prefix + rest
-
-	if opts.Debug {
-		// Debug prints prompts to stderr. No redaction is needed because code
-		// content is never included in the prompt — only file paths, symbol
-		// names, manifest text, and profile addendums. (Per PLAN.md §12.)
-		fmt.Fprintf(os.Stderr, "=== DEBUG: system prompt ===\n%s\n", sysPrompt)
-		fmt.Fprintf(os.Stderr, "=== DEBUG: user prompt ===\n%s\n", userPrompt)
-	}
+	pr := prompts{system: sysPrompt, body: promptBody(inventory.Text, opts.Scope)}
+	pr.prefix, _ = buildUserPromptParts(specItems, planItems, inventory.Text, opts.Scope)
+	pr.user = pr.prefix + pr.body + reportInstruction
+	userPrompt := pr.user
 
 	key := ""
 	if opts.Cache != nil {
@@ -320,7 +391,7 @@ func Analyze(
 		defer cancel()
 	}
 	m := &meter{warnf: opts.warnf}
-	report, err := analyze(ctx, specItems, planItems, index, prof, opts, sysPrompt, userPrompt, len(prefix), inventory, m)
+	report, err := analyze(ctx, specItems, planItems, index, prof, opts, pr, inventory, m)
 	if err != nil && errors.Is(context.Cause(ctx), ErrTimeout) {
 		return nil, fmt.Errorf("%w (%s): %w", ErrTimeout, opts.Timeout, err)
 	}
@@ -348,8 +419,7 @@ func analyze(
 	index codeindex.Index,
 	prof profile.Profile,
 	opts Options,
-	sysPrompt, userPrompt string,
-	cachePrefix int,
+	pr prompts,
 	inventory codeindex.Rendered,
 	m *meter,
 ) (*schema.PartialReport, error) {
@@ -364,6 +434,18 @@ func analyze(
 	// Coverage is owed only for items that carry an ID.
 	specItems = mdparse.RequiredItems(specItems)
 	planItems = mdparse.RequiredItems(planItems)
+	if opts.splitCoverage(len(specItems) + len(planItems)) {
+		return analyzeBatched(ctx, m, specItems, planItems, index, prof, opts, pr, inventory)
+	}
+
+	sysPrompt, userPrompt, cachePrefix := pr.system, pr.user, len(pr.prefix)
+	if opts.Debug {
+		// Debug prints prompts to stderr. No redaction is needed because code
+		// content is never included in the prompt — only file paths, symbol
+		// names, manifest text, and profile addendums. (Per PLAN.md §12.)
+		fmt.Fprintf(os.Stderr, "=== DEBUG: system prompt ===\n%s\n", sysPrompt)
+		fmt.Fprintf(os.Stderr, "=== DEBUG: user prompt ===\n%s\n", userPrompt)
+	}
 
 	// The first call and the repair start with the same system prompt
 	// and spec and plan; only they are marked for caching. The coverage
@@ -591,6 +673,12 @@ func stripMarkdownFences(s string) string {
 // Fatal issues (parse failure, missing required fields) are also recorded.
 // Returns nil report only on parse failure or missing required fields.
 func ValidateResponse(raw string, index codeindex.Index) (*schema.PartialReport, []ValidationError) {
+	return validateResponse(raw, index, true)
+}
+
+// validateResponse is ValidateResponse; without withCoverage the response
+// holds drift and violations only, and its coverage is left empty.
+func validateResponse(raw string, index codeindex.Index, withCoverage bool) (*schema.PartialReport, []ValidationError) {
 	var errs []ValidationError
 
 	// 1. JSON parse.
@@ -623,6 +711,21 @@ func ValidateResponse(raw string, index codeindex.Index) (*schema.PartialReport,
 		if report.Coverage.Plan == nil {
 			report.Coverage.Plan = []schema.PlanCoverageEntry{}
 		}
+	}
+
+	if !withCoverage {
+		// Drift and violations are the whole answer here, so both must be
+		// present, if empty: {} is not a report of no findings.
+		if report.Drift == nil {
+			errs = append(errs, ValidationError{Field: "required_field", Message: "drift is missing"})
+		}
+		if report.Violations == nil {
+			errs = append(errs, ValidationError{Field: "required_field", Message: "violations is missing"})
+		}
+		if len(errs) > 0 {
+			return nil, errs
+		}
+		report.Coverage = schema.Coverage{Spec: []schema.SpecCoverageEntry{}, Plan: []schema.PlanCoverageEntry{}}
 	}
 
 	// 2. Required field check.
@@ -1092,13 +1195,9 @@ var completionSchema = `Output schema (JSON only):
 }
 `
 
-// outputSchema is the JSON schema fragment shown to the LLM. It asks only
-// for what the model must judge. Line references, quotes, and meta are
-// filled in locally, which keeps output tokens down and removes a source of
-// fabrication.
-var outputSchema = `Output schema (JSON only). Emit the keys in this order: drift, violations, coverage.
-{
-  "drift": [
+// driftSchemaText and violationsSchemaText are the findings parts of the
+// schema fragments shown to the LLM.
+const driftSchemaText = `  "drift": [
     {
       "id": "DRIFT-001",
       "severity": "INFO|WARN|CRITICAL",
@@ -1109,7 +1208,9 @@ var outputSchema = `Output schema (JSON only). Emit the keys in this order: drif
       "recommendation": "..."
     }
   ],
-  "violations": [
+`
+
+const violationsSchemaText = `  "violations": [
     {
       "id": "VIOLATION-001",
       "severity": "INFO|WARN|CRITICAL",
@@ -1119,13 +1220,25 @@ var outputSchema = `Output schema (JSON only). Emit the keys in this order: drif
       "impact": "...",
       "blocking": true
     }
-  ],
+  ]`
+
+// outputSchema is the JSON schema fragment shown to the LLM. It asks only
+// for what the model must judge. Line references, quotes, and meta are
+// filled in locally, which keeps output tokens down and removes a source of
+// fabrication.
+var outputSchema = "Output schema (JSON only). Emit the keys in this order: drift, violations, coverage.\n{\n" +
+	driftSchemaText + violationsSchemaText + `,
   "coverage": {
     "spec": [` + fmt.Sprintf(coverageEntrySchema, "SPEC") + `],
     "plan": [` + fmt.Sprintf(coverageEntrySchema, "PLAN") + `]
   }
 }
 `
+
+// findingsSchemaText is the schema fragment for the findings pass of a run
+// whose coverage is assessed in batches.
+var findingsSchemaText = "Output schema (JSON only). Emit the keys in this order: drift, violations.\n{\n" +
+	driftSchemaText + violationsSchemaText + "\n}\n"
 
 // buildUserPrompt assembles the LLM user prompt around the rendered code
 // inventory.
@@ -1145,14 +1258,28 @@ func buildUserPromptParts(specItems []spec.Item, planItems []plan.Item, inventor
 	writeDocument(&sb, specItems)
 	sb.WriteString("\nPLAN.md:\n")
 	writeDocument(&sb, planItems)
-	prefix = sb.String()
+	return sb.String(), promptBody(inventory, scope) + reportInstruction
+}
 
-	sb.Reset()
+// prompts are the parts of a run's prompts: the single call's system and
+// user prompts, and the user prompt's cacheable prefix (legend, spec, plan)
+// and body (scope and inventory), which every call of a batched run
+// shares, each ending it with its own instruction.
+type prompts struct {
+	system, user, prefix, body string
+}
+
+// reportInstruction ends the single call's user prompt.
+const reportInstruction = "\nProduce the JSON report now."
+
+// promptBody is the part of the user prompt after the documents: the scope,
+// which names changed files, and the inventory.
+func promptBody(inventory string, scope Scope) string {
+	var sb strings.Builder
 	writeScope(&sb, scope)
 	sb.WriteString("\nCODE INVENTORY:\n")
 	sb.WriteString(inventory)
-	sb.WriteString("\nProduce the JSON report now.")
-	return prefix, sb.String()
+	return sb.String()
 }
 
 // writeScope tells the model what a scoped run checks.
@@ -1329,13 +1456,13 @@ func anthropicParams(model string, req Request) (anthropic.MessageNewParams, err
 // anthropicUserBlocks is the user prompt as one text block, or, with a
 // cache prefix, two: the prefix marked for caching, then the rest.
 func anthropicUserBlocks(req Request) []anthropic.ContentBlockParamUnion {
-	if !req.Cache || req.CachePrefix <= 0 || req.CachePrefix > len(req.User) {
-		return []anthropic.ContentBlockParamUnion{anthropic.NewTextBlock(req.User)}
-	}
-	prefix := anthropic.TextBlockParam{Text: req.User[:req.CachePrefix], CacheControl: anthropic.NewCacheControlEphemeralParam()}
-	blocks := []anthropic.ContentBlockParamUnion{{OfText: &prefix}}
-	if rest := req.User[req.CachePrefix:]; rest != "" {
-		blocks = append(blocks, anthropic.NewTextBlock(rest))
+	var blocks []anthropic.ContentBlockParamUnion
+	for _, p := range cacheParts(req) {
+		block := anthropic.TextBlockParam{Text: p.text}
+		if p.marked {
+			block.CacheControl = anthropic.NewCacheControlEphemeralParam()
+		}
+		blocks = append(blocks, anthropic.ContentBlockParamUnion{OfText: &block})
 	}
 	return blocks
 }

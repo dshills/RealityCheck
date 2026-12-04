@@ -226,3 +226,37 @@ func TestAnthropicGenerate_SendsCacheMarkers(t *testing.T) {
 		t.Errorf("usage = %+v", resp.Usage)
 	}
 }
+
+func TestOpenAIParams_PromptCacheKey(t *testing.T) {
+	key := func(req Request, keyCache bool) string {
+		t.Helper()
+		params, err := openaiParams("gpt-x", req, false, keyCache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, _ := mustJSONMap(t, params)["prompt_cache_key"].(string)
+		return v
+	}
+	got := key(cacheRequest(), true)
+	if got != cacheSession("gpt-x", cacheRequest()) || !strings.HasPrefix(got, "realitycheck-") {
+		t.Errorf("prompt_cache_key = %q", got)
+	}
+	plain := cacheRequest()
+	plain.Cache = false
+	if key(plain, true) != "" || key(cacheRequest(), false) != "" {
+		t.Error("only a cache request to OpenAI names a key")
+	}
+}
+
+func mustJSONMap(t *testing.T, v any) map[string]any {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}

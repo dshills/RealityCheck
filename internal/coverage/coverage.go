@@ -11,6 +11,10 @@ import (
 
 // ParseCoverageStatus converts a string to a CoverageStatus constant.
 // Returns an error for unrecognized values.
+// ReasonUnknownID is the Dropped.Reason of an entry whose ID is not among
+// the items given to Normalize.
+const ReasonUnknownID = "id was not in the input"
+
 func ParseCoverageStatus(s string) (schema.CoverageStatus, error) {
 	switch schema.CoverageStatus(s) {
 	case schema.StatusImplemented, schema.StatusPartial,
@@ -127,7 +131,7 @@ func normalizeEntries[E any](
 		id := idOf(e)
 		switch {
 		case !hasKey(order, id):
-			dropped = append(dropped, Dropped{ID: id, Reason: "id was not in the input"})
+			dropped = append(dropped, Dropped{ID: id, Reason: ReasonUnknownID})
 		case seen[id]:
 			dropped = append(dropped, Dropped{ID: id, Reason: "duplicate entry"})
 		case !validStatus(statusOf(e)):

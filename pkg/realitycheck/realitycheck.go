@@ -149,6 +149,18 @@ type CheckOptions struct {
 	// system prompt, spec, and plan, like the CLI's --prompt-cache=false.
 	// The zero value keeps prompt caching on, matching the CLI default.
 	DisablePromptCache bool
+	// CoverageBatch is how many required spec and plan items one coverage
+	// call assesses, like the CLI's --coverage-batch: with more, drift and
+	// violations come from a call of their own and coverage from batches of
+	// this size, run concurrently. Zero means the CLI default; negative,
+	// one call for everything.
+	CoverageBatch int
+	// Concurrency bounds the model calls in flight at once, like
+	// --concurrency. Zero means the CLI default; negative is an input error.
+	Concurrency int
+	// CoverageModel, like --coverage-model, assesses coverage with another
+	// model of the same provider while Model reports drift and violations.
+	CoverageModel string
 }
 
 // ErrTimeout is wrapped by the error Check returns when CheckOptions.Timeout
@@ -265,9 +277,24 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		SourceRoot:       codeRoot,
 		Timeout:          opts.Timeout,
 		PromptCache:      !opts.DisablePromptCache,
+		CoverageBatch:    llm.DefaultCoverageBatch,
+		Concurrency:      llm.DefaultConcurrency,
+		CoverageModel:    opts.CoverageModel,
 	}
 	if opts.Timeout < 0 {
 		return nil, appError(ErrorInput, fmt.Errorf("timeout must not be negative, got %s", opts.Timeout))
+	}
+	switch {
+	case opts.CoverageBatch < 0:
+		llmOpts.CoverageBatch = 0
+	case opts.CoverageBatch > 0:
+		llmOpts.CoverageBatch = opts.CoverageBatch
+	}
+	switch {
+	case opts.Concurrency < 0:
+		return nil, appError(ErrorInput, fmt.Errorf("concurrency must not be negative, got %d", opts.Concurrency))
+	case opts.Concurrency > 0:
+		llmOpts.Concurrency = opts.Concurrency
 	}
 	switch strings.ToLower(opts.IncludeSource) {
 	case "", "none":

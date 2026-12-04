@@ -29,6 +29,10 @@ type Config struct {
 	MaxTokens int
 	// IncludeSource is passed to CheckOptions.IncludeSource ("cited" or "").
 	IncludeSource string
+	// CoverageBatch and CoverageModel are passed to CheckOptions; zero
+	// values keep the defaults.
+	CoverageBatch int
+	CoverageModel string
 	OutDir        string
 	Log           io.Writer
 	// Check runs one check; nil means realitycheck.Check. Tests replace it.
@@ -188,6 +192,10 @@ func runOne(ctx context.Context, cfg Config, j job) (Result, error) {
 		opts.MaxTokens = cfg.MaxTokens
 	}
 	opts.IncludeSource = cfg.IncludeSource
+	if cfg.CoverageBatch != 0 {
+		opts.CoverageBatch = cfg.CoverageBatch
+	}
+	opts.CoverageModel = cfg.CoverageModel
 	opts.Timeout = cfg.Timeout // per attempt below; 0 for none
 	start := time.Now()
 	res, err := cfg.Check(ctx, opts)

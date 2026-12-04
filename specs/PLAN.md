@@ -731,6 +731,19 @@ Done when: tests show the prefix holds the spec and plan but no inventory or sco
 
 ⸻
 
+Step 33: Batched coverage
+
+Split a large check into a findings pass and concurrent coverage batches (SPEC §30).
+- internal/llm: Options.CoverageBatch, Concurrency, CoverageModel; splitCoverage decides; coverageBatches cuts the required items, spec first, in document order. analyzeBatched runs findingsPass (findings-only system prompt and output schema, the single call's repair) and one coverageCall per batch (a shared system prompt, the IDs in the closing instruction), under a semaphore of Concurrency slots that the findings pass takes first; with PromptCache, on a provider that caches marked prefixes (marksPromptCache), the other batches wait for the first to finish so they read the cache it wrote; batches mark the end of the inventory too (Request.CacheShared, cacheParts); a failed findings pass cancels the batches, and a caller's cancellation (not --timeout) fails the run. Batch entries are normalized against the batch's own items, merged in batch order, and the existing coverage follow-up and placeholders handle what is left
+- The meter is safe for concurrent use, and a meter for the coverage model adds to the same totals
+- OpenAI requests marked for caching name a prompt_cache_key (cacheSession), so batches sharing the documents are routed to their cache
+- Meta.CoverageBatches and Meta.CoverageModel; the result cache key includes the batch size and coverage model
+- CLI --coverage-batch (default 40), --concurrency (default 4), --coverage-model, with environment variables; library CheckOptions fields with zero meaning the defaults; the eval takes --coverage-batch and --coverage-model
+
+Done when: unit tests show batch cutting and the split decision; a batched run makes one findings pass and one call per batch with no more calls in flight than Concurrency, each call sharing the cached documents and asking only its own IDs; a failed batch is completed by the follow-up; entries outside a batch are dropped; a failed findings pass fails the run; a coverage model gets the batches and is recorded; a run within one batch keeps the single call and its prompts unchanged; with PromptCache on Anthropic no batch but the first starts before the first finishes, and batches carry two user cache markers; OpenAI cache requests carry the key; and a live run on this repository is faster with batches than with one call.
+
+⸻
+
 Implementation Constraints (from SPEC)
 
 The following constraints apply to all phases and must not be violated:
@@ -740,7 +753,7 @@ The following constraints apply to all phases and must not be violated:
   - The result cache stores findings, never source (SPEC §21, §23)
   - Scoring is always computed locally from finding counts, never by the LLM (SPEC §16)
   - Verdict is always computed locally from scoring rules, never by the LLM (SPEC §11)
-  - At most one follow-up model call per run, used for either JSON repair or the coverage follow-up (SPEC §18); --include-source=cited adds one verification call (SPEC §28). Re-sending the same request after a transient transport failure or a rejected temperature is not a follow-up call.
+  - At most one follow-up model call per run, used for either JSON repair or the coverage follow-up (SPEC §18); --include-source=cited adds one verification call (SPEC §28). A batched run (SPEC §30) makes one findings pass, which may be repaired once, one call per coverage batch, and at most one coverage follow-up. Re-sending the same request after a transient transport failure or a rejected temperature is not a follow-up call.
   - No full AST parsing in v1: Go declarations are read with go/parser for signatures only, with no type checking or cross-file analysis; all other symbol extraction is regex-based (SPEC §19)
   - The output schema version field must be incremented on any breaking field change
 

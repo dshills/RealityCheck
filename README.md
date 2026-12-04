@@ -85,6 +85,9 @@ realitycheck check [path] [flags]
 --include-source=cited     Verify CRITICAL findings against the source they cite (sends source; see below)
 --prompt-cache=false       Do not mark the prompt for Anthropic's prompt cache (see "Prompt caching")
 --timeout <duration>       Limit on the run's model calls, retries included (default: 10m; 0 for none)
+--coverage-batch <n>       Assess coverage in batches of n items when there are more (default: 40; 0 for one call)
+--concurrency <n>          Model calls in flight at once in a batched run (default: 4)
+--coverage-model <id>      Model for coverage while --model reports drift and violations; see "Batched coverage"
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
 --baseline <file|none>     Accepted findings to leave out (default: .realitycheck-baseline.json in the code root)
@@ -393,6 +396,39 @@ model calls together, retries included, so an agent is never left waiting on
 a hung connection. When it runs out the run exits 4; no retry wait is
 started that would end after it. The library's `CheckOptions.Timeout` is the
 same (`DefaultCheckOptions` sets 10m; zero means no limit).
+
+### Batched coverage
+
+One call that returns coverage for hundreds of items is slow: output tokens
+dominate a call's time. When the spec and plan have more required items than
+`--coverage-batch` (default 40, `REALITYCHECK_COVERAGE_BATCH`), drift and
+violations come from one call and coverage from batches of 40 items, all with
+the full spec, plan, and inventory, at most `--concurrency` (default 4) at a
+time. A batch that fails leaves its items to the coverage follow-up call; a
+failed drift and violation call fails the run as before. With 40 items or
+fewer nothing changes. `meta.coverage_batches` says how many batches ran.
+
+Measured on this repository (281 required items, 8 batches):
+
+| Model | One call | Batched |
+|---|---|---|
+| `gpt-6.1-sol` (OpenAI) | 457 s | 192 s |
+| `anthropic/claude-sonnet-5.5` (OpenRouter) | 274 s, $0.56 | 117–143 s, $1.01 |
+
+Verdicts and findings matched. Batches cost more: each repeats the prompt,
+and together they write about half again as many output tokens. On Anthropic
+(directly or through OpenRouter) the batches read the shared documents and
+inventory from the prompt cache, so the first batch runs before the others
+start; without that, the sonnet run cost $1.31. OpenAI reported no cache
+reads on these 44K-token prompts, so there every batch pays full input price.
+`--coverage-batch 0` keeps one call. Batching also sends more requests per
+minute: on an account with a per-minute limit (OpenRouter limits new accounts
+to 20 a minute per model), lower `--concurrency`.
+
+`--coverage-model <id>` sends the batches to another model of the same
+provider, such as a faster, cheaper one, while `--model` reports drift and
+violations; coverage is then always split off. `meta.coverage_model` records
+it.
 
 ### Exit codes
 
