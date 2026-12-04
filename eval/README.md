@@ -146,6 +146,35 @@ Anthropic and OpenAI report tokens, not cost; their costs are worked out from th
 
 `gemini-4-neon` made no mistake on any measure, but it averaged 8,900 output tokens a check (11,600 at most, against 2,200 for Sonnet), most of it thinking, which makes it the slowest and by far the most expensive model measured: about five times Sonnet and three times `gemini-4-hydrogen`. Since thinking counts against `--max-tokens` (16384), a spec much larger than the corpus's may be cut off; raise `--max-tokens` with it.
 
+## Inexpensive models, second round
+
+On 2026-12-04 eight more OpenRouter models priced under $0.60 / $3 per million tokens were run on the corpus, with `deepseek/deepseek-v4.1-flash` again as a control (216 checks, $0.45). The best three were run a second time (another 72 checks) to firm up their clean-run rate; the table adds both rounds.
+
+| Model | Price in / out | Defects found | Violations rated CRITICAL | Clean runs flagged | False gaps per clean run | Expected verdict | $ per check | Seconds per check |
+|---|---|---|---|---|---|---|---|---|
+| `minimax/minimax-m3.1-flash` | $0.075 / $0.30 | 142/144 | 48/48 | 0/24 | 3.8 | 48/48 | 0.0014 | 7 |
+| `thinkingmachines/inkling-2-mini` | $0.06 / $0.24 | 139/144 | 46/48 | 0/24 | 2.6 | 48/48 | 0.0013 | 20 |
+| `meta/muse-ember` | $0.10 / $0.50 | 144/144 | 42/48 | 0/24 | 5.2 | 48/48 | 0.0038 | 18 |
+| `deepseek/deepseek-v4.1-flash-1017` | $0.02 / $0.20 | 66/66 | 22/22 | 1/12 | 2.2 | 22/23 | 0.0015 | 16 |
+| `deepseek/deepseek-v4.1-flash` (control) | $0.05 / $0.48 | 72/72 | 24/24 | 4/12 | 2.0 | 20/24 | 0.0022 | 15 |
+| `thinkingmachines/inkling-2-small` | $0.15 / $0.50 | 72/72 | 21/24 | 2/12 | 3.2 | 22/24 | 0.0044 | 26 |
+| `qwen/qwen4-35b-a3b` | $0.06 / $0.36 | 71/72 | 24/24 | 3/12 | 3.8 | 21/24 | 0.0017 | 21 |
+| `xiaomi/mimo-v2.6-flash` | $0.14 / $0.28 | 72/72 | 21/24 | 3/12 | 2.3 | 21/24 | 0.0009 | 35 |
+| `tencent/hy4-flash` | $0.07 / $0.28 | 11 of 24 checks failed | | | | | 0.0031 | 100 |
+
+`deepseek-v4.1-flash-1017` failed one check and `tencent/hy4-flash` eleven, each by running past `--max-tokens` (16384). DeepSeek's control result matches its earlier ones, so the rounds are comparable. On the corpus, MiniMax, Inkling mini, and Muse Ember match `claude-sonnet-5.5` at about a twentieth of its price; MiniMax is the fastest model measured.
+
+The corpus is small, so the three and Sonnet were also run once on this repository (`specs/SPEC.md` and `specs/PLAN.md`, 308 required items, batched; `--max-tokens 65536`):
+
+| Model | Verdict | Drift and violations | Spec PARTIAL / UNCLEAR / NOT_IMPLEMENTED | Plan PARTIAL / UNCLEAR | $ | Seconds |
+|---|---|---|---|---|---|---|
+| `anthropic/claude-sonnet-5.5` | PARTIALLY_ALIGNED | 0 | 6 / 2 / 1 of 66 | 15 / 10 of 242 | 1.04 | 122 |
+| `minimax/minimax-m3.1-flash` | PARTIALLY_ALIGNED | 0 | 43 / 1 / 1 | 118 / 9 | 0.10 | 110 |
+| `meta/muse-ember` | PARTIALLY_ALIGNED | 0 | 35 / 4 / 0 | 95 / 20 | 0.07 | 87 |
+| `thinkingmachines/inkling-2-mini` | failed: findings pass ran past 65536 tokens | | | | | 353 |
+
+None raised drift on the implemented code, so a `--fail-on DRIFT_DETECTED` gate passes with each. But MiniMax and Muse Ember mark about half the items PARTIAL where Sonnet marks under a tenth, nearly always because "the inventory does not show" a detail (a field set, a rule's ordering), the same caution `gpt-6.1-sol` shows on the corpus. On a large spec their gap lists are mostly noise. Use them for drift and violation gates, for `--phase` checks with few items, or with `--compare`; rely on a stronger model for coverage.
+
 ## Adding a case
 
 1. Write `testdata/NAME/SPEC.md`, `PLAN.md`, and `code/`, so that the code implements the spec and plan and nothing else. Keep every behavior the spec asks for visible in a name or signature.
