@@ -132,6 +132,20 @@ On 2026-12-04 `--compare` (IMPROVEMENTS.md item 17) was measured with DeepSeek a
 
 Four findings in 24 runs lacked consensus: DeepSeek's report of the unlisted `writeJSON` and `userFrom` helpers as drift on clean `notes` (twice), the false alarm behind most of its flagged clean runs, and two INFO notes of Sonnet's on seeded `snap`. Every planted defect was reported by both models. Coverage comes from `--model` alone, so false gaps are DeepSeek's and vary from run to run as before. The eval cost about $0.30.
 
+## Default models
+
+On 2026-12-04 the direct providers' default models were replaced with measured ones (PLAN Step 36): `claude-sonnet-5-5` for `anthropic` (was `claude-opus-4-6`), `gpt-6.1-sol` for `openai` (was `gpt-4o`), and `gemini-4-neon` for `google` (was `gemini-2.5-flash`). Each was run on the corpus through its own provider, 24 checks, at the CLI's defaults. The Google key in use was on Gemini's free tier, whose quota for `gemini-4-neon` refused every request (429, "requests per day limit exceeded on Free Tier"), so that model was measured through OpenRouter instead.
+
+| Model | Through | Defects found | Violations rated CRITICAL | Clean runs flagged | False gaps per clean run | Expected verdict | $ per check | Seconds per check |
+|---|---|---|---|---|---|---|---|---|
+| `claude-sonnet-5-5` | Anthropic | 71/72 | 24/24 | 0/12 | 2.5 | 24/24 | about 0.027 | 13 |
+| `gpt-6.1-sol` | OpenAI | 72/72 | 18/24 | 0/12 | 6.2 | 24/24 | at most 0.025 | 32 |
+| `google/gemini-4-neon` | OpenRouter | 72/72 | 24/24 | 0/12 | 2.4 | 24/24 | 0.143 | 81 |
+
+Anthropic and OpenAI report tokens, not cost; their costs are worked out from the tokens at list prices ($2 / $10 per million for both), and OpenAI's ignores its discount on cached input. The direct runs match the OpenRouter runs of the same models within noise; `gpt-6.1-sol` again rates a quarter of violations WARN and marks about six clean items per run PARTIAL.
+
+`gemini-4-neon` made no mistake on any measure, but it averaged 8,900 output tokens a check (11,600 at most, against 2,200 for Sonnet), most of it thinking, which makes it the slowest and by far the most expensive model measured: about five times Sonnet and three times `gemini-4-hydrogen`. Since thinking counts against `--max-tokens` (16384), a spec much larger than the corpus's may be cut off; raise `--max-tokens` with it.
+
 ## Adding a case
 
 1. Write `testdata/NAME/SPEC.md`, `PLAN.md`, and `code/`, so that the code implements the spec and plan and nothing else. Keep every behavior the spec asks for visible in a name or signature.

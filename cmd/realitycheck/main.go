@@ -131,7 +131,7 @@ func registerRunFlags(cmd *cobra.Command, f *checkFlags) {
 	cmd.Flags().BoolVar(&f.strict, "strict", false, "strict mode: escalate drift severities and treat unclear coverage as NOT_IMPLEMENTED (env: REALITYCHECK_STRICT)")
 	cmd.Flags().IntVar(&f.maxTokens, "max-tokens", llm.DefaultMaxTokens, "maximum tokens for LLM response (env: REALITYCHECK_LLM_MAX_TOKENS)")
 	cmd.Flags().Float64Var(&f.temperature, "temperature", 0.2, "LLM temperature (env: REALITYCHECK_LLM_TEMPERATURE)")
-	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-opus-4-6 / gpt-4o / anthropic/claude-sonnet-5.5 for openrouter / gemini-2.5-flash) (env: REALITYCHECK_LLM_MODEL)")
+	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-sonnet-5-5 / gpt-6.1-sol / anthropic/claude-sonnet-5.5 for openrouter / gemini-4-neon) (env: REALITYCHECK_LLM_MODEL)")
 	cmd.Flags().BoolVar(&f.promptCache, "prompt-cache", true, "ask providers that cache only marked prompts (Anthropic, directly or through OpenRouter) to cache the system prompt, spec, and plan, so a repair and a rerun within 5 minutes read them at a tenth of the price; a run that is not repeated pays 25% more for them (env: REALITYCHECK_PROMPT_CACHE)")
 	cmd.Flags().IntVar(&f.coverageBatch, "coverage-batch", llm.DefaultCoverageBatch, "when the spec and plan have more required items than this, assess coverage in batches of this many, concurrently, apart from one call for drift and violations; 0 for one call for everything (env: REALITYCHECK_COVERAGE_BATCH)")
 	cmd.Flags().IntVar(&f.concurrency, "concurrency", llm.DefaultConcurrency, "model calls in flight at once when coverage is assessed in batches (env: REALITYCHECK_CONCURRENCY)")

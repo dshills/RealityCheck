@@ -228,7 +228,7 @@ Sub-step 7b: Implement Anthropic provider
 
   - Use github.com/anthropics/anthropic-sdk-go (v1.25.0, confirmed published)
   - Read ANTHROPIC_API_KEY from environment; return an error (exit 4) if not set and --offline is false
-  - Default model: claude-opus-4-6 (configurable via --model flag; this is a valid Anthropic model identifier)
+  - Default model: claude-sonnet-5-5 (configurable via --model flag; Step 36)
   - Pass maxTokens and temperature from caller; when the model rejects temperature, retry once without it (Step 21)
   - Stream the request, so --max-tokens above the SDK's non-streaming limit works, and accumulate the message
   - Return the concatenated text content blocks, and report Truncated when the stop reason is max_tokens
@@ -602,7 +602,7 @@ Step 21: Additional providers
 Add OpenAI, OpenRouter, and Google providers alongside Anthropic (SPEC §18).
 - CanonicalProvider maps names case-insensitively, with aliases claude → anthropic and gemini → google; unknown names exit 3
 - API keys: ANTHROPIC_API_KEY; OPENAI_API_KEY; OPENROUTER_API_KEY; GOOGLE_API_KEY, then GEMINI_API_KEY
-- Default models: claude-opus-4-6, gpt-4o, anthropic/claude-sonnet-5.5 (openrouter), gemini-2.5-flash
+- Default models: claude-sonnet-5-5, gpt-6.1-sol, anthropic/claude-sonnet-5.5 (openrouter), gemini-4-neon (Step 36)
 - OpenAI (github.com/openai/openai-go): chat completions, --max-tokens sent as max_completion_tokens, Truncated when finish_reason is length
 - OpenRouter: the OpenAI provider with base URL https://openrouter.ai/api/v1 and an optional X-OpenRouter-Title attribution header; an error carried in a 200 response (top-level error, or a choice with finish_reason error) is returned as a provider error
 - Google (google.golang.org/genai): one client per provider, JSON response MIME type, Truncated when the finish reason is MAX_TOKENS
@@ -760,6 +760,14 @@ Serve check and baseline add as MCP tools (SPEC §32).
 - mcp command: validates the run flags, sets the cache and history directories as check does, and serves the check tool (arguments to CheckOptions over the flag defaults, pkg/realitycheck.Check, RenderReport, agent by default) and the baseline_add tool over stdio with github.com/modelcontextprotocol/go-sdk
 
 Done when: tests over the SDK's in-memory transport list both tools, run a check that returns the agent report, accept its finding with baseline_add, and see a second check leave it out; spec and plan as text work; invalid arguments, input and provider errors come back as tool errors; invalid run flags stop the server with exit 3; and the built binary answers initialize and tools/list over stdio.
+
+Step 36: Measured default models
+
+Replace the direct providers' default models with ones the eval measured (SPEC §18).
+- DefaultModel: anthropic claude-sonnet-5-5 (was claude-opus-4-6), openai gpt-6.1-sol (was gpt-4o), google gemini-4-neon (was gemini-2.5-flash); openrouter keeps anthropic/claude-sonnet-5.5
+- The --model help text, README, and SPEC §18 table name the same models
+
+Done when: a test pins each provider's default, and the eval has been run once per direct provider with its new default, the results recorded in eval/README.md.
 
 ⸻
 

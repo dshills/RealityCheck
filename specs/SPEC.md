@@ -428,10 +428,10 @@ Without --strict, the model is told that the inventory holds names and Go signat
 Providers
 
 Provider	Aliases	API key environment variable	Default model
-anthropic	claude	ANTHROPIC_API_KEY	claude-opus-4-6
-openai		OPENAI_API_KEY	gpt-4o
+anthropic	claude	ANTHROPIC_API_KEY	claude-sonnet-5-5
+openai		OPENAI_API_KEY	gpt-6.1-sol
 openrouter		OPENROUTER_API_KEY	anthropic/claude-sonnet-5.5
-google	gemini	GOOGLE_API_KEY, then GEMINI_API_KEY	gemini-2.5-flash
+google	gemini	GOOGLE_API_KEY, then GEMINI_API_KEY	gemini-4-neon
 
 Unless --offline is set, a missing API key for the selected provider exits 4 before any model call. An unknown provider name exits 3.
 

@@ -68,3 +68,16 @@ func TestOpenRouterKeyAndDefaultModel(t *testing.T) {
 		t.Errorf("DefaultModel(openrouter) = %q", m)
 	}
 }
+
+func TestDefaultModels(t *testing.T) {
+	for provider, want := range map[string]string{
+		"anthropic":  "claude-sonnet-5-5",
+		"openai":     "gpt-6.1-sol",
+		"openrouter": "anthropic/claude-sonnet-5.5",
+		"google":     "gemini-4-neon",
+	} {
+		if got := DefaultModel(provider); got != want {
+			t.Errorf("DefaultModel(%s) = %q, want %q", provider, got, want)
+		}
+	}
+}

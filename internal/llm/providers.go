@@ -55,14 +55,14 @@ func APIKey(provider string) string {
 func DefaultModel(provider string) string {
 	switch provider {
 	case "openai":
-		return "gpt-4o"
+		return "gpt-6.1-sol"
 	case "openrouter":
 		// OpenRouter names models "vendor/model"; this one supports
 		// structured outputs.
 		return "anthropic/claude-sonnet-5.5"
 	case "google":
-		return "gemini-2.5-flash"
+		return "gemini-4-neon"
 	default:
-		return "claude-opus-4-6"
+		return "claude-sonnet-5-5"
 	}
 }

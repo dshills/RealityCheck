@@ -84,7 +84,7 @@ each). A flag given on the command line wins.
 --strict                   No inferred intent; escalate drift severities
 --fail-on <verdict>        Exit 2 if verdict >= level (ALIGNED|PARTIALLY_ALIGNED|DRIFT_DETECTED|VIOLATION)
 --severity-threshold <s>   Filter output to findings at or above INFO|WARN|CRITICAL
---model <id>               Model ID (default: claude-opus-4-6 / gpt-4o / gemini-2.5-flash per provider)
+--model <id>               Model ID (default: claude-sonnet-5-5 / gpt-6.1-sol / anthropic/claude-sonnet-5.5 / gemini-4-neon per provider)
 --max-tokens <n>           Output token limit (default: 16384)
 --structured-output=false  Send the schema in the prompt only, for models that reject native JSON schema
 --all-items                Require coverage for every parsed item, not only requirements and plan steps
