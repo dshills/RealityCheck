@@ -11,6 +11,7 @@ import (
 	"github.com/dshills/realitycheck/internal/cache"
 	"github.com/dshills/realitycheck/internal/codeindex"
 	"github.com/dshills/realitycheck/internal/drift"
+	"github.com/dshills/realitycheck/internal/findings"
 	"github.com/dshills/realitycheck/internal/llm"
 	"github.com/dshills/realitycheck/internal/plan"
 	"github.com/dshills/realitycheck/internal/profile"
@@ -38,6 +39,14 @@ type Severity = schema.Severity
 type Verdict = schema.Verdict
 type CoverageStatus = schema.CoverageStatus
 type Confidence = schema.Confidence
+type Delta = schema.Delta
+type ResolvedFinding = schema.ResolvedFinding
+
+// A finding's Delta against the previous run, with CheckOptions.HistoryDir.
+const (
+	DeltaNew        = schema.DeltaNew
+	DeltaPersisting = schema.DeltaPersisting
+)
 
 type ErrorKind string
 
@@ -117,6 +126,18 @@ type CheckOptions struct {
 	// ref, like the CLI's --since ("HEAD" for uncommitted changes, like
 	// --changed-only). Coverage still covers everything. Empty: all code.
 	Since string
+	// BaselinePath applies a baseline of accepted findings, like the CLI's
+	// --baseline: findings it accepts are left out of the report and the
+	// score, and counted in Meta.FindingsBaselined. The file must exist and
+	// parse. Empty (the default) applies none; unlike the CLI, the default
+	// file in the code root is not looked for.
+	BaselinePath string
+	// HistoryDir remembers each check's findings in that directory and
+	// reports Report.Delta against the previous run of the same check
+	// (spec, plan, code root, phase, and since). Empty (the default)
+	// remembers nothing and reports no delta. The CLI uses "history" under
+	// DefaultCacheDir. A history that cannot be written does not fail Check.
+	HistoryDir string
 }
 
 // DefaultCacheDir is the CLI's cache directory: $XDG_CACHE_HOME/realitycheck,
@@ -209,6 +230,12 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 	if err != nil {
 		return nil, appError(ErrorInput, err)
 	}
+	var baseline *findings.Baseline
+	if opts.BaselinePath != "" {
+		if baseline, err = findings.LoadBaseline(opts.BaselinePath, false); err != nil {
+			return nil, appError(ErrorInput, err)
+		}
+	}
 
 	llmOpts := llm.Options{
 		Provider:         opts.Provider,
@@ -242,6 +269,18 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		}
 		return nil, appError(ErrorProvider, err)
 	}
+	fo := findings.Options{Baseline: baseline, Scoped: scope.Since != "", ChangedFiles: scope.ChangedFiles}
+	if opts.HistoryDir != "" {
+		fo.History = findings.OpenHistory(opts.HistoryDir)
+		fo.Check = findings.Check{
+			Spec:     checkInput(opts.SpecPath, opts.SpecName, "SPEC.md"),
+			Plan:     checkInput(opts.PlanPath, opts.PlanName, "PLAN.md"),
+			CodeRoot: absPath(codeRoot),
+			Phase:    scope.Phase,
+			Since:    scope.Since,
+		}
+	}
+	_ = findings.Apply(partial, fo) // only a history write can fail; the report stands
 	if opts.Strict {
 		for i, finding := range partial.Drift {
 			partial.Drift[i] = drift.EscalateSeverity(finding, true)
@@ -310,6 +349,7 @@ func BuildReport(partial *PartialReport, opts BuildReportOptions) *Report {
 		Coverage:   partial.Coverage,
 		Drift:      driftFindings,
 		Violations: violations,
+		Delta:      partial.Delta,
 		Meta:       partial.Meta,
 	}
 }
@@ -436,6 +476,23 @@ func withDefaults(opts CheckOptions) CheckOptions {
 		opts.MaxTokens = defaults.MaxTokens
 	}
 	return opts
+}
+
+// checkInput names a spec or plan in a check's identity: its absolute
+// path, or for inline text its name, since the temporary file differs on
+// every run.
+func checkInput(path, name, def string) string {
+	if path != "" {
+		return absPath(path)
+	}
+	return "inline:" + defaultString(name, def)
+}
+
+func absPath(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }
 
 func materializeInputs(opts CheckOptions) (string, string, func(), error) {

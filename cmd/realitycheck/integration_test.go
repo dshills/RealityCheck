@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dshills/realitycheck/internal/findings"
 	"github.com/dshills/realitycheck/internal/llm"
 	"github.com/dshills/realitycheck/internal/schema"
 )
@@ -768,5 +769,158 @@ func TestIntegration_InvalidIncludeSource(t *testing.T) {
 	f.includeSource = "everything"
 	if code := exitCode(runCheck(context.Background(), f)); code != exitCodeBadInput {
 		t.Errorf("exit %d, want %d", code, exitCodeBadInput)
+	}
+}
+
+// driftFixedResponse is driftMockResponse after the drift was removed.
+const driftFixedResponse = `{
+  "coverage": {
+    "spec": [
+      {"id":"SPEC-001","status":"IMPLEMENTED","evidence":[{"path":"store.go","symbol":"Get","confidence":"HIGH"}]},
+      {"id":"SPEC-002","status":"IMPLEMENTED","evidence":[]}
+    ],
+    "plan": [
+      {"id":"PLAN-001","status":"IMPLEMENTED","evidence":[{"path":"store.go","symbol":"Get","confidence":"HIGH"}]}
+    ]
+  },
+  "drift": [],
+  "violations": []
+}`
+
+func TestIntegration_DeltaAndBaseline(t *testing.T) {
+	clearRealityCheckEnv(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// The baseline file lives outside the fixture, which is not ours to write.
+	baselinePath := filepath.Join(t.TempDir(), "baseline.json")
+	injectSharedMock(t, []string{driftMockResponse, driftMockResponse, driftMockResponse, driftFixedResponse})
+
+	check := func(extra ...string) schema.Report {
+		t.Helper()
+		out := tempOut(t)
+		cmd := newCheckCmd()
+		cmd.SetArgs(append([]string{
+			"--spec", "../../testdata/drift/SPEC.md", "--plan", "../../testdata/drift/PLAN.md",
+			"--code-root", "../../testdata/drift", "--model", "mock", "--offline", "--no-cache",
+			"--out", out, "--baseline", baselinePath,
+		}, extra...))
+		var err error
+		stderr := captureStderr(t, func() { err = cmd.Execute() })
+		if err != nil {
+			t.Fatalf("check: %v\n%s", err, stderr)
+		}
+		var r schema.Report
+		if err := json.Unmarshal(readOutput(t, out), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	baseline := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := newBaselineCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs(append(args, "--code-root", "../../testdata/drift", "--baseline", baselinePath))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+
+	// An explicit baseline that does not exist is an input error, for
+	// check and for the commands that only read it.
+	if _, err := baseline("show"); exitCode(err) != exitCodeBadInput {
+		t.Errorf("baseline show of a missing --baseline file: %v", err)
+	}
+	cmd := newCheckCmd()
+	cmd.SetArgs([]string{"--spec", "../../testdata/drift/SPEC.md", "--plan", "../../testdata/drift/PLAN.md",
+		"--code-root", "../../testdata/drift", "--offline", "--baseline", baselinePath})
+	if code := exitCode(cmd.Execute()); code != exitCodeBadInput {
+		t.Fatalf("missing --baseline file: exit %d, want %d", code, exitCodeBadInput)
+	}
+	if err := os.WriteFile(baselinePath, []byte(`{"version":1,"accepted":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	first := check()
+	if first.Delta == nil || first.Delta.New != 1 || len(first.Drift) != 1 || first.Drift[0].Fingerprint == "" || first.Drift[0].Delta != schema.DeltaNew {
+		t.Fatalf("first run: delta %+v drift %+v", first.Delta, first.Drift)
+	}
+	second := check()
+	if second.Delta.New != 0 || second.Delta.Persisting != 1 || second.Drift[0].Delta != schema.DeltaPersisting {
+		t.Errorf("second run: delta %+v", second.Delta)
+	}
+
+	fp := first.Drift[0].Fingerprint
+	if _, err := baseline("add", "0000000000000000"); exitCode(err) != exitCodeBadInput {
+		t.Errorf("adding an unknown fingerprint: %v", err)
+	}
+	if out, err := baseline("add", fp[:8], "--reason", "writes are planned"); err != nil || !strings.Contains(out, "accepted drift "+fp) {
+		t.Fatalf("baseline add: %v\n%s", err, out)
+	}
+	if out, _ := baseline("show"); !strings.Contains(out, fp) || !strings.Contains(out, "reason: writes are planned") || !strings.Contains(out, "store.go:Set") {
+		t.Errorf("baseline show:\n%s", out)
+	}
+
+	third := check()
+	if len(third.Drift) != 0 || third.Meta.FindingsBaselined != 1 || third.Summary.Verdict != schema.VerdictAligned {
+		t.Errorf("baselined run: drift %d baselined %d verdict %s", len(third.Drift), third.Meta.FindingsBaselined, third.Summary.Verdict)
+	}
+	if len(third.Delta.Resolved) != 0 {
+		t.Errorf("an accepted finding is not resolved: %+v", third.Delta)
+	}
+
+	if _, err := baseline("remove", fp); err != nil {
+		t.Fatal(err)
+	}
+	// The drift is fixed: with the baseline emptied, the last run's
+	// (baselined, so unremembered) finding is not resolved either; the one
+	// before it is gone from history, so the delta is empty.
+	fourth := check()
+	if len(fourth.Drift) != 0 || fourth.Delta.New != 0 || len(fourth.Delta.Resolved) != 0 {
+		t.Errorf("fixed run: delta %+v", fourth.Delta)
+	}
+
+	if err := os.WriteFile(baselinePath, []byte(`{"accepted":[{"fingerprint":"x","kind":"drfit","locations":["a.go"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd = newCheckCmd()
+	cmd.SetArgs([]string{"--spec", "../../testdata/drift/SPEC.md", "--plan", "../../testdata/drift/PLAN.md",
+		"--code-root", "../../testdata/drift", "--offline", "--baseline", baselinePath})
+	if code := exitCode(cmd.Execute()); code != exitCodeBadInput {
+		t.Errorf("malformed baseline: exit %d, want %d", code, exitCodeBadInput)
+	}
+}
+
+func TestBaselineLookup(t *testing.T) {
+	item := func(kind, id, fp string) findings.Item { return findings.Item{Kind: kind, ID: id, Fingerprint: fp} }
+	newest := []findings.Item{
+		item(findings.KindDrift, "DRIFT-001", "1111110000000000"),
+		item(findings.KindDrift, "DRIFT-002", "abcdef0000000001"),
+		item(findings.KindDrift, "DRIFT-003", "abcdef0000000002"),
+		item(findings.KindViolation, "VIOLATION-001", "1111110000000000"),
+	}
+	older := []findings.Item{item(findings.KindDrift, "DRIFT-001", "abcdef9999999999"), item(findings.KindDrift, "DRIFT-002", "2222220000000000")}
+	runs := [][]findings.Item{newest, older}
+
+	got, err := lookup(runs, "1111110000000000")
+	if err != nil || len(got) != 2 || got[0].ID != "DRIFT-001" || got[1].ID != "VIOLATION-001" {
+		t.Errorf("one issue as drift and violation: both accepted, got %+v %v", got, err)
+	}
+	if got, err := lookup(runs, "111111"); err != nil || len(got) != 2 {
+		t.Errorf("a unique prefix: %+v %v", got, err)
+	}
+	if got, err := lookup(runs, "2222220000000000"); err != nil || len(got) != 1 || got[0].ID != "DRIFT-002" {
+		t.Errorf("found in an older run: %+v %v", got, err)
+	}
+	if _, err := lookup(runs, "22222"); err == nil {
+		t.Error("a prefix shorter than 6 digits must not match")
+	}
+	// Ambiguous in the newest run: an error, though the older run has a
+	// single match.
+	if _, err := lookup(runs, "ABCDEF"); err == nil || !strings.Contains(err.Error(), "matches 2 findings") {
+		t.Errorf("an ambiguous prefix: %v", err)
+	}
+	if got, err := lookup(runs, "abcdef0000000002"); err != nil || len(got) != 1 || got[0].ID != "DRIFT-003" {
+		t.Errorf("a full fingerprint is never ambiguous: %+v %v", got, err)
+	}
+	if newest[1].ID != "DRIFT-002" || newest[3].ID != "VIOLATION-001" {
+		t.Error("lookup must not modify the run")
 	}
 }

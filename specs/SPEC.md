@@ -80,6 +80,9 @@ Commands
 realitycheck check [path] [flags]
 realitycheck cache show
 realitycheck cache clear
+realitycheck baseline add <fingerprint>... [--reason <text>] | --all
+realitycheck baseline remove <fingerprint>...
+realitycheck baseline show [--json]
 
 check analyzes code against a spec and plan. path may be:
 	•	repository root
@@ -87,6 +90,8 @@ check analyzes code against a spec and plan. path may be:
 	•	explicit file list (future)
 
 cache show prints the result cache directory, its entry count, and its total size in bytes. cache clear removes every cached result and prints how many were removed. Both cache commands exit 1 if the cache directory cannot be located, created, or read (§23).
+
+The baseline commands manage the baseline of accepted findings (§29).
 
 ⸻
 
@@ -112,6 +117,7 @@ Flag	Description
 --ignore <glob>	Leave matching paths out of the code inventory; repeatable or comma-separated (§19)
 --include-tests	Include test files and test functions in the code inventory (default true)
 --no-cache	Do not read or write the result cache (§23)
+--baseline <file|none>	Baseline of accepted findings (§29); default .realitycheck-baseline.json in the code root, when present
 --doc-comments	Include the first sentence of exported Go doc comments in the inventory (default true; §19)
 --include-source <mode>	none (default) or cited: verify CRITICAL findings against the source they cite (§28)
 --phase <n|name>	Check one plan phase (§27)
@@ -121,7 +127,7 @@ Flag	Description
 --verbose	Execution tracing
 --debug	Dump redacted prompt
 
-Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, or --since value exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, and --changed-only also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number. Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
+Provider names, --fail-on, and --severity-threshold are matched case-insensitively. An invalid --format, --provider, --profile, --fail-on, --severity-threshold, --phase, --since, or --baseline value exits 3, as does giving both --since and --changed-only. Each of --provider, --model, --temperature, --max-tokens, --format, --profile, --fail-on, --severity-threshold, --strict, --structured-output, --all-items, --ignore, --include-tests, --no-cache, --phase, --since, --changed-only, and --baseline also reads an environment variable (REALITYCHECK_LLM_PROVIDER, REALITYCHECK_LLM_MODEL, REALITYCHECK_LLM_TEMPERATURE, REALITYCHECK_LLM_MAX_TOKENS, REALITYCHECK_FORMAT, REALITYCHECK_PROFILE, REALITYCHECK_FAIL_ON, REALITYCHECK_SEVERITY_THRESHOLD, REALITYCHECK_STRICT, REALITYCHECK_STRUCTURED_OUTPUT, REALITYCHECK_ALL_ITEMS, REALITYCHECK_IGNORE, REALITYCHECK_INCLUDE_TESTS, REALITYCHECK_NO_CACHE, REALITYCHECK_PHASE, REALITYCHECK_SINCE, REALITYCHECK_CHANGED_ONLY, REALITYCHECK_BASELINE). A flag given on the command line always wins over its environment variable. Boolean variables accept true/1/yes and false/0/no; any other value is ignored, as is a REALITYCHECK_LLM_TEMPERATURE or REALITYCHECK_LLM_MAX_TOKENS value that does not parse as a number. Other environment values are validated like the flag they set. --temperature and --max-tokens are passed to the provider without a range check; a value the provider rejects exits 4 (§18).
 
 ⸻
 
@@ -213,6 +219,13 @@ Every evidence citation is checked against the code inventory. A path that is no
   },
   "drift": [],
   "violations": [],
+  "delta": {
+    "new": 1,
+    "persisting": 4,
+    "resolved": [
+      {"fingerprint": "3f9a1c27e0b45d18", "kind": "drift", "description": "..."}
+    ]
+  },
   "meta": {
     "model": "provider/model",
     "temperature": 0.2,
@@ -221,6 +234,8 @@ Every evidence citation is checked against the code inventory. A path that is no
 }
 
 input.phase and input.since record a scoped check (§27): the phase checked, as "Phase N — Name", and the git ref drift and violations were limited to. Both are omitted when not set.
+
+Each drift finding and violation that cites a path carries fingerprint, derived from the code it cites. When run history is on (the CLI default, §29), each finding also carries delta, "new" or "persisting", and the top-level delta compares the run with the previous run of the same check; on the first run, or when the history cannot be read, the previous run is empty and every finding is new. Without run history, delta is omitted.
 
 meta fields:
 	•	model, temperature — the values the run was configured with (flags or library options), never values reported by the model. temperature shows the configured value even when the provider rejected it and its default applied (§18).
@@ -234,6 +249,7 @@ meta fields:
 	•	findings_verified, findings_withdrawn — CRITICAL findings checked against their cited source, and those withdrawn and removed (§28); omitted when 0.
 	•	inventory_docs_omitted — Go doc comments were left out to fit the inventory cap (§19); omitted when false.
 	•	findings_out_of_scope — drift findings and violations dropped because they cite no file changed since input.since (§27); omitted when 0.
+	•	findings_baselined — drift findings and violations the baseline accepted and left out (§29); omitted when 0.
 
 ⸻
 
@@ -469,6 +485,7 @@ internal/coverage
 internal/drift
 internal/verdict
 internal/cache
+internal/findings
 internal/render
 pkg/realitycheck
 
@@ -535,11 +552,13 @@ Every format renders the same report; --severity-threshold filters findings in a
 
 A scoped report (§27) says so: agent output carries scope {phase, since} and, when findings were dropped as out of scope, a warning that counts them; md adds a Scope line under the summary.
 
+Fingerprints and the delta (§29) appear in every format: agent drift findings and violations carry fingerprint and delta, the agent report carries delta {new, persisting, resolved, out_of_scope} and summary.baselined; md marks new findings “[new]”, shows each fingerprint, adds “Since last run” and “Baseline” lines under the summary, and lists resolved findings in a final section.
+
 Whatever the format, and also with --out, check prints one summary line to stderr:
 
 realitycheck: verdict=<VERDICT> score=<n> critical=<n> warn=<n> info=<n>
 
-with “ provisional” appended when meta.coverage_complete is false and “ cached” appended when meta.cached is true.
+with, in this order, “ new=<n> resolved=<n>” appended when the report has a delta, “ baselined=<n>” when meta.findings_baselined is positive, “ provisional” when meta.coverage_complete is false, and “ cached” when meta.cached is true.
 
 ⸻
 
@@ -566,6 +585,7 @@ pkg/realitycheck exposes the check pipeline to Go programs that embed RealityChe
 	•	Errors are *Error values whose Kind is input, provider, model_output, or internal; these correspond to the CLI’s exit codes 3, 4, 5, and 1.
 	•	CheckOptions.Phase and CheckOptions.Since scope a check like --phase and --since (§27); Since "HEAD" is --changed-only. An invalid value is an input error.
 	•	The library caches only when CheckOptions.CacheDir is set. A cache directory it cannot use fails Check with an internal error instead of running uncached.
+	•	CheckOptions.BaselinePath applies a baseline file, which must exist and parse (else an input error); empty applies none, and the default file is not looked for. CheckOptions.HistoryDir remembers runs there and fills Report.Delta; empty remembers nothing. A spec or plan given as text is identified in the history by its name. A history that cannot be written does not fail Check (§29).
 	•	The schema types are re-exported as aliases so callers need no internal imports.
 
 ⸻
@@ -626,3 +646,27 @@ Both options are part of the prompt, so they are part of the cache key (§23).
 	•	If the call fails or its response is unusable, every finding is kept and a warning is printed with --verbose or --debug.
 	•	The call counts in meta.usage. With source verification on, the cache key also covers the content of every Go file in the inventory.
 	•	An --include-source value other than none or cited exits 3.
+
+⸻
+
+29. Fingerprints, Baseline, and Delta
+
+Models reword descriptions, renumber findings, and cite a few more or fewer symbols from run to run, so findings are identified by the code they cite.
+	•	A location is an evidence path, cleaned and slash-separated, joined by “:” to the cited symbol reduced to its declared name, qualified by its receiver type or qualifier when the citation gives one (“Store.Delete”, “(*Store).Delete”, “Store.Delete()”, and “func (s *Store) Delete(id string)” all become “Store.Delete”; “Delete()” becomes “Delete”), or the path alone when no symbol is cited. A finding’s locations are its evidence’s distinct locations.
+	•	fingerprint is the first 16 hex digits of the SHA-256 of the sorted locations joined by newlines. A finding citing no path has none.
+	•	Two locations match when they are equal, or name the same file and declared name where one gives no receiver, so “Store.Delete” matches “Delete” but not “Cache.Delete”. Two findings are the same issue when they have a matching location.
+
+Delta (CLI default; library with CheckOptions.HistoryDir):
+	•	After the analysis (and source verification and --since scoping) and the baseline, the run’s drift findings and violations are saved as the last run of its check — the absolute spec, plan, and code-root paths with the selected phase and since ref — under history/ in the cache directory (§23), mode 0700, whether or not --no-cache is set. Saving replaces the previous run; a failed save prints a warning and does not fail the check.
+	•	Before saving, each finding is marked delta "new" or "persisting": persisting when it has a location matching one of any finding of the previous run, whatever the kinds (a model may report one issue as drift in one run and as a violation in the next). delta.new and delta.persisting count them.
+	•	delta.resolved lists each previous finding with no location matching a current one, with its fingerprint, kind, and description, unless the baseline now accepts it; in a --since run, a previous finding that cites no changed file is counted in delta.out_of_scope instead, since it was not rechecked.
+	•	The first run of a check, or one whose history cannot be read, has an empty previous run: every finding is new.
+	•	The delta and fingerprints are computed after the result cache (§23) and never stored in it.
+
+Baseline:
+	•	A baseline is a JSON file {"version": 1, "accepted": [{fingerprint, kind, locations, description, reason}]}, kind being drift or violation. check reads .realitycheck-baseline.json in the code root when it exists; --baseline <file> reads that file, which must exist; --baseline none applies none. A baseline that cannot be read or parsed, or has an entry without a valid kind or any location, exits 3.
+	•	Before scoring, a drift finding or violation is removed when an accepted entry of the same kind has a location matching one of its own. The kind must match, so accepting drift in some code does not hide a violation found there later. meta.findings_baselined counts the removed findings, which affect neither score nor verdict.
+	•	baseline add looks each fingerprint up in the remembered runs of the code root (--code-root, default cwd), newest first, and records every finding with that fingerprint in the first run that has it (one issue reported as both drift and a violation shares a fingerprint), with its locations, description, and the --reason text. A prefix of at least 6 hex digits is accepted when it matches one fingerprint in that run; a prefix matching several exits 3 rather than falling back to an older run; re-adding a finding updates it and keeps its reason unless a new one is given. --all adds every finding of the most recent run of the code root. A fingerprint not found in any remembered run, giving both or neither of fingerprints and --all, or no remembered run exits 3.
+	•	baseline remove drops entries by fingerprint and exits 3 for one not in the baseline. baseline show lists the entries, or prints the file with --json.
+	•	Every baseline command takes --baseline <file> (default .realitycheck-baseline.json in the code root) and writes entries sorted by fingerprint so the file diffs cleanly. A missing default file is an empty baseline; add creates a missing file, while show and remove exit 3 when a file named with --baseline does not exist.
+

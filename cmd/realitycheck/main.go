@@ -16,6 +16,7 @@ import (
 	"github.com/dshills/realitycheck/internal/codeindex"
 	"github.com/dshills/realitycheck/internal/coverage"
 	"github.com/dshills/realitycheck/internal/drift"
+	"github.com/dshills/realitycheck/internal/findings"
 	"github.com/dshills/realitycheck/internal/llm"
 	"github.com/dshills/realitycheck/internal/mdparse"
 	"github.com/dshills/realitycheck/internal/plan"
@@ -55,7 +56,7 @@ func main() {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	root.AddCommand(newCheckCmd(), newCacheCmd())
+	root.AddCommand(newCheckCmd(), newCacheCmd(), newBaselineCmd())
 
 	if err := root.Execute(); err != nil {
 		var ee *exitError
@@ -102,6 +103,12 @@ type checkFlags struct {
 	// command sets it from --no-cache and the environment, so a checkFlags
 	// built directly (as in tests) never touches the user's cache.
 	cacheDir string
+	// baseline is the --baseline value: empty for the default file in the
+	// code root, "none" to apply no baseline, or a path.
+	baseline string
+	// historyDir is where each check's last run is remembered for the
+	// delta; empty reports no delta. Set by the command, like cacheDir.
+	historyDir string
 }
 
 func newCheckCmd() *cobra.Command {
@@ -123,6 +130,9 @@ func newCheckCmd() *cobra.Command {
 					fmt.Fprintf(os.Stderr, "warning: %v; results will not be cached\n", err)
 				}
 				f.cacheDir = dir
+			}
+			if dir, err := cache.DefaultDir(); err == nil {
+				f.historyDir = filepath.Join(dir, "history")
 			}
 			return runCheck(cmd.Context(), f)
 		},
@@ -154,6 +164,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&f.allItems, "all-items", false, "require coverage for every parsed item, not only requirements and plan steps (env: REALITYCHECK_ALL_ITEMS)")
 	cmd.Flags().BoolVar(&f.verbose, "verbose", false, "print execution trace to stderr")
 	cmd.Flags().BoolVar(&f.debug, "debug", false, "dump assembled prompt to stderr")
+	cmd.Flags().StringVar(&f.baseline, "baseline", "", "file of accepted findings to leave out of the report and score (default: "+findings.DefaultBaselineName+" in the code root, if present; \"none\" applies none). Manage it with realitycheck baseline (env: REALITYCHECK_BASELINE)")
 	cmd.Flags().BoolVar(&f.noCache, "no-cache", false, "do not read or write the result cache in $XDG_CACHE_HOME/realitycheck (env: REALITYCHECK_NO_CACHE)")
 
 	return cmd
@@ -183,6 +194,7 @@ func newCheckCmd() *cobra.Command {
 //	REALITYCHECK_PHASE               --phase
 //	REALITYCHECK_SINCE               --since
 //	REALITYCHECK_CHANGED_ONLY        --changed-only (true/1/yes to enable)
+//	REALITYCHECK_BASELINE            --baseline
 func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr := func(flagName string, dst *string, envKey string) {
 		if !cmd.Flags().Changed(flagName) {
@@ -200,6 +212,7 @@ func applyEnvDefaults(cmd *cobra.Command, f *checkFlags) {
 	envStr("phase", &f.phase, "REALITYCHECK_PHASE")
 	envStr("since", &f.since, "REALITYCHECK_SINCE")
 	envStr("include-source", &f.includeSource, "REALITYCHECK_INCLUDE_SOURCE")
+	envStr("baseline", &f.baseline, "REALITYCHECK_BASELINE")
 
 	if !cmd.Flags().Changed("temperature") {
 		if v := os.Getenv("REALITYCHECK_LLM_TEMPERATURE"); v != "" {
@@ -305,6 +318,10 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		default:
 			return &exitError{exitCodeBadInput, fmt.Sprintf("error: --severity-threshold value %q is not valid (INFO|WARN|CRITICAL)", f.severityThreshold)}
 		}
+	}
+	baseline, err := loadBaseline(f.baseline, f.codeRoot)
+	if err != nil {
+		return &exitError{exitCodeBadInput, fmt.Sprintf("error: %v", err)}
 	}
 	// Pre-flight API key check. When --offline is set the check is skipped
 	// (offline mode indicates a no-network or mock-provider environment).
@@ -442,6 +459,20 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		}
 	}
 
+	// Step 7b: Fingerprint the findings, leave out the ones the baseline
+	// accepts, and compare with the last run of the same check.
+	fo := findings.Options{Baseline: baseline, Scoped: scope.Since != "", ChangedFiles: scope.ChangedFiles}
+	if f.historyDir != "" {
+		fo.History = findings.OpenHistory(f.historyDir)
+		fo.Check = checkIdentity(f.specFile, f.planFile, f.codeRoot, scope)
+	}
+	if err := findings.Apply(partial, fo); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v; the next run will not show a delta against this one\n", err)
+	}
+	if n := partial.Meta.FindingsBaselined; n > 0 {
+		logVerbose(fmt.Sprintf("%d findings accepted by the baseline left out", n))
+	}
+
 	// Step 8: Apply strict-mode severity escalation to drift findings.
 	if f.strict {
 		for i, d := range partial.Drift {
@@ -489,6 +520,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		Coverage:   partial.Coverage,
 		Drift:      filteredDrift,
 		Violations: filteredViolations,
+		Delta:      partial.Delta,
 		Meta:       partial.Meta,
 	}
 
@@ -537,6 +569,32 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		}
 	}
 	return nil
+}
+
+// loadBaseline resolves --baseline: the default file in the code root if
+// it exists, nothing for "none", or the named file, which must exist.
+func loadBaseline(flag, codeRoot string) (*findings.Baseline, error) {
+	switch flag {
+	case "none":
+		return nil, nil
+	case "":
+		return findings.LoadBaseline(filepath.Join(codeRoot, findings.DefaultBaselineName), true)
+	default:
+		return findings.LoadBaseline(flag, false)
+	}
+}
+
+// checkIdentity names the check whose runs are compared: the same files,
+// phase, and --since ref.
+func checkIdentity(specFile, planFile, codeRoot string, scope llm.Scope) findings.Check {
+	return findings.Check{Spec: absPath(specFile), Plan: absPath(planFile), CodeRoot: absPath(codeRoot), Phase: scope.Phase, Since: scope.Since}
+}
+
+func absPath(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
 }
 
 // atomicWrite writes data to path via a temp file in the same directory, then renames.

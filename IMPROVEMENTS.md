@@ -253,6 +253,18 @@ measured model's false alarms on clean code fell or held and Sonnet found
 
 ### 14. Stable finding fingerprints and a baseline file
 **Accuracy · Tokens**
+**Status: done.** Each finding carries a `fingerprint` of the locations
+(file and declared symbol) it cites; the CLI remembers each check's last run
+and marks findings `new` or `persisting` with a `delta` listing the
+`resolved` ones; `.realitycheck-baseline.json` (`realitycheck baseline
+add|remove|show`, `--baseline`) accepts findings. Two changes from the
+sketch below, both measured on repeated eval runs: the description and kind
+are left out (models reword descriptions and flip drift/violation, so an
+exact hash was only 70–78% stable), and findings are matched when they share
+a location rather than by equal fingerprints (models vary which symbols they
+cite), which linked 169 of 169 repeated findings with no wrong link. The
+baseline still requires the same kind, so accepting drift does not hide a
+later violation. `baseline add --all` replaces `--write-baseline`.
 - Add `fingerprint` = hash(kind, evidence paths+symbols, normalized description
   prefix). IDs like `DRIFT-001` are renumbered every run and cannot be tracked.
 - `--baseline <file>` suppresses fingerprints the user has accepted

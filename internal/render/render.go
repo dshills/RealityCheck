@@ -55,6 +55,12 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	if scope := scopeLine(report); scope != "" {
 		fmt.Fprintf(&sb, "**Scope:** %s\n\n", scope)
 	}
+	if line := deltaLine(report); line != "" {
+		fmt.Fprintf(&sb, "**Since last run:** %s\n\n", line)
+	}
+	if n := report.Meta.FindingsBaselined; n > 0 {
+		fmt.Fprintf(&sb, "**Baseline:** %d accepted findings left out\n\n", n)
+	}
 
 	specRows := make([]coverageRow, len(report.Coverage.Spec))
 	for i, e := range report.Coverage.Spec {
@@ -71,8 +77,9 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	if len(report.Drift) > 0 {
 		sb.WriteString("## Drift Findings\n\n")
 		for _, d := range report.Drift {
-			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s] — %s</summary>\n\n",
-				d.ID, d.Severity, mdEscape(d.Description))
+			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s]%s — %s</summary>\n\n",
+				d.ID, d.Severity, newMarker(d.Delta), mdEscape(d.Description))
+			writeFingerprint(&sb, d.Fingerprint)
 			writeEvidence(&sb, d.Evidence)
 			if d.WhyUnjustified != "" {
 				fmt.Fprintf(&sb, "**Why unjustified:** %s\n\n", mdEscape(d.WhyUnjustified))
@@ -88,8 +95,9 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 	if len(report.Violations) > 0 {
 		sb.WriteString("## Violations\n\n")
 		for _, v := range report.Violations {
-			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s] — %s</summary>\n\n",
-				v.ID, v.Severity, mdEscape(v.Description))
+			fmt.Fprintf(&sb, "<details>\n<summary><strong>%s</strong> [%s]%s — %s</summary>\n\n",
+				v.ID, v.Severity, newMarker(v.Delta), mdEscape(v.Description))
+			writeFingerprint(&sb, v.Fingerprint)
 			if v.SpecID != "" {
 				fmt.Fprintf(&sb, "**Contradicts:** %s (lines %d-%d)\n\n",
 					v.SpecID, v.SpecReference.LineStart, v.SpecReference.LineEnd)
@@ -109,7 +117,47 @@ func RenderMarkdownWith(report *schema.Report, opts MarkdownOptions) string {
 		}
 	}
 
+	if report.Delta != nil && len(report.Delta.Resolved) > 0 {
+		sb.WriteString("## Resolved Since Last Run\n\n")
+		for _, r := range report.Delta.Resolved {
+			fp := ""
+			if r.Fingerprint != "" {
+				fp = " `" + r.Fingerprint + "`"
+			}
+			fmt.Fprintf(&sb, "- %s%s — %s\n", r.Kind, fp, mdEscape(r.Description))
+		}
+		sb.WriteString("\n")
+	}
+
 	return sb.String()
+}
+
+// deltaLine summarizes the comparison with the previous run, e.g.
+// "2 new, 3 persisting, 1 resolved"; empty without one.
+func deltaLine(report *schema.Report) string {
+	d := report.Delta
+	if d == nil {
+		return ""
+	}
+	s := fmt.Sprintf("%d new, %d persisting, %d resolved", d.New, d.Persisting, len(d.Resolved))
+	if d.OutOfScope > 0 {
+		s += fmt.Sprintf(" (%d earlier findings outside the changed files not rechecked)", d.OutOfScope)
+	}
+	return s
+}
+
+// newMarker flags a finding the previous run did not report.
+func newMarker(delta string) string {
+	if delta == schema.DeltaNew {
+		return " [new]"
+	}
+	return ""
+}
+
+func writeFingerprint(sb *strings.Builder, fp string) {
+	if fp != "" {
+		fmt.Fprintf(sb, "**Fingerprint:** `%s`\n\n", fp)
+	}
 }
 
 type coverageRow struct {

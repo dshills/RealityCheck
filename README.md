@@ -85,6 +85,7 @@ realitycheck check [path] [flags]
 --include-source=cited     Verify CRITICAL findings against the source they cite (sends source; see below)
 --offline                  Skip API key pre-flight check
 --no-cache                 Do not read or write the result cache
+--baseline <file|none>     Accepted findings to leave out (default: .realitycheck-baseline.json in the code root)
 --phase <n|name>           Check one plan phase; see "Scoped checks"
 --since <git-ref>          Report drift and violations only for files changed since the ref
 --changed-only             Same as --since HEAD: only uncommitted changes
@@ -168,6 +169,55 @@ realitycheck cache clear   # remove all cached results
 
 The library caches only when `CheckOptions.CacheDir` is set
 (`realitycheck.DefaultCacheDir()` returns the CLI's directory).
+
+### Fingerprints, baseline, and the delta
+
+Every drift finding and violation carries a `fingerprint`: 16 hex digits
+derived from the code it cites (each file and declared symbol, with its
+receiver type when cited), not from its wording or ID, which change from run
+to run. A model may also cite a few more or fewer symbols in each run, so two
+findings count as the same issue when they share a cited location
+(`Store.Delete` matches a bare `Delete` in the same file, not
+`Cache.Delete`).
+
+**Delta.** The CLI remembers the findings of the last run of each check (the
+same spec, plan, code root, `--phase`, and `--since`) under
+`history/` in the cache directory, whether or not `--no-cache` is set. The
+next run marks each finding `"delta": "new"` or `"persisting"`, and the report
+gains a `delta` object: counts of new and persisting findings, and the
+previous findings now `resolved`. In a `--since` run a previous finding that
+cites no changed file was not rechecked, so it is counted in `out_of_scope`
+rather than resolved. The agent format carries the same fields; Markdown
+marks new findings `[new]` and lists resolved ones; the stderr summary line
+gains `new=N resolved=N`. An agent can work through the new findings and
+confirm its fixes landed without diffing reports itself.
+
+**Baseline.** Findings you decide to keep (planned work, a known exception)
+can be accepted so they stop counting against the score and the `--fail-on`
+gate:
+
+```bash
+realitycheck baseline add 3f9a1c27e0b45d18 --reason "export ships in phase 5"
+realitycheck baseline add --all            # every finding of the last check
+realitycheck baseline show                 # --json for the file itself
+realitycheck baseline remove 3f9a1c27e0b45d18
+```
+
+`add` takes fingerprints (or a unique prefix of at least 6 digits) from the
+most recent checks of the code root, and accepts every finding with that
+fingerprint: a model may report one issue as both drift and a violation. The baseline is
+`.realitycheck-baseline.json` in the code root, meant to be committed; check
+reads it when present, `--baseline <file>` names another (which must exist),
+and `--baseline none` ignores it. A later finding is left out when it is of
+the same kind and cites one of an accepted finding's locations, so a
+violation found in code whose drift was accepted is still reported. Left-out
+findings are counted in `meta.findings_baselined` and the summary line's
+`baselined=N`. A baseline that does not parse is an input error (exit 3),
+never silently ignored.
+
+The library does neither unless asked: `CheckOptions.BaselinePath` applies a
+baseline file, and `CheckOptions.HistoryDir` remembers runs and fills
+`Report.Delta`.
 
 ---
 
@@ -401,6 +451,7 @@ internal/spec/        SPEC.md parser
 internal/plan/        PLAN.md parser
 internal/codeindex/   Code inventory (symbols, tests, manifests)
 internal/cache/       On-disk result cache
+internal/findings/    Fingerprints, baseline, run history, and the delta
 internal/profile/     Enforcement profiles
 internal/llm/         LLM provider, prompt builder, response validator
 internal/coverage/    Coverage analysis helpers

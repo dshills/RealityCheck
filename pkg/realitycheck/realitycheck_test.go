@@ -378,3 +378,57 @@ func TestCheck_DocCommentsInInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestCheck_HistoryAndBaselineAreOptIn(t *testing.T) {
+	const driftResponse = `{"violations":[],"coverage":{
+  "spec":[{"id":"SPEC-001","status":"IMPLEMENTED","evidence":[],"notes":""}],
+  "plan":[{"id":"PLAN-001","status":"IMPLEMENTED","evidence":[],"notes":""}]},
+  "drift":[{"id":"DRIFT-001","severity":"WARN","description":"Set writes.","evidence":[{"path":"store.go","symbol":"Set","confidence":"HIGH"}],
+    "why_unjustified":"read-only","impact":"writes","recommendation":"remove"}]}`
+	g := &recordingGenerator{response: llm.Response{Text: driftResponse}}
+	install(t, g)
+	opts := baseOptions(t)
+	if err := os.WriteFile(filepath.Join(opts.CodeRoot, "store.go"), []byte("package store\n\nfunc Set() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Check(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Report.Delta != nil || len(res.Report.Drift) != 1 || res.Report.Drift[0].Fingerprint == "" {
+		t.Fatalf("without HistoryDir: delta %+v, drift %+v", res.Report.Delta, res.Report.Drift)
+	}
+
+	opts.HistoryDir = t.TempDir()
+	for i, want := range []string{DeltaNew, DeltaPersisting} {
+		res, err := Check(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Report.Delta == nil || res.Report.Drift[0].Delta != want {
+			t.Errorf("run %d: delta %+v, finding delta %q, want %q", i+1, res.Report.Delta, res.Report.Drift[0].Delta, want)
+		}
+	}
+
+	opts.BaselinePath = filepath.Join(t.TempDir(), "baseline.json")
+	if _, err := Check(context.Background(), opts); !isKind(err, ErrorInput) {
+		t.Errorf("a missing baseline file is an input error, got %v", err)
+	}
+	bl := fmt.Sprintf(`{"version":1,"accepted":[{"fingerprint":%q,"kind":"drift","locations":["store.go:Set"]}]}`, res.Report.Drift[0].Fingerprint)
+	if err := os.WriteFile(opts.BaselinePath, []byte(bl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Check(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Report.Drift) != 0 || res.Report.Meta.FindingsBaselined != 1 || res.Report.Summary.Score != 100 {
+		t.Errorf("baselined: drift %d, baselined %d, score %d", len(res.Report.Drift), res.Report.Meta.FindingsBaselined, res.Report.Summary.Score)
+	}
+}
+
+func isKind(err error, kind ErrorKind) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Kind == kind
+}

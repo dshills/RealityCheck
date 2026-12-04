@@ -48,7 +48,35 @@ type Report struct {
 	Coverage   Coverage       `json:"coverage"`
 	Drift      []DriftFinding `json:"drift"`
 	Violations []Violation    `json:"violations"`
-	Meta       Meta           `json:"meta"`
+	// Delta compares the findings with the previous run of the same check;
+	// omitted when there is no history to compare with.
+	Delta *Delta `json:"delta,omitempty"`
+	Meta  Meta   `json:"meta"`
+}
+
+// Delta values for a finding.
+const (
+	DeltaNew        = "new"        // not in the previous run
+	DeltaPersisting = "persisting" // the previous run had it too
+)
+
+// Delta compares a run's findings with the previous run of the same check.
+// Findings are matched by the code they cite, not by ID or wording.
+type Delta struct {
+	New        int `json:"new"`
+	Persisting int `json:"persisting"`
+	// Resolved lists previous findings that no longer appear.
+	Resolved []ResolvedFinding `json:"resolved"`
+	// OutOfScope counts previous findings outside this run's --since scope,
+	// which are neither persisting nor resolved.
+	OutOfScope int `json:"out_of_scope,omitempty"`
+}
+
+// ResolvedFinding is a previous finding that no longer appears.
+type ResolvedFinding struct {
+	Fingerprint string `json:"fingerprint"`
+	Kind        string `json:"kind"`
+	Description string `json:"description"`
 }
 
 // Input records the parameters used for this run.
@@ -115,7 +143,11 @@ type Evidence struct {
 
 // DriftFinding represents code behavior that exists without spec/plan authorization.
 type DriftFinding struct {
-	ID             string     `json:"id"`
+	ID string `json:"id"`
+	// Fingerprint names the finding by the code it cites; Delta is "new" or
+	// "persisting" against the previous run, when there is one.
+	Fingerprint    string     `json:"fingerprint,omitempty"`
+	Delta          string     `json:"delta,omitempty"`
 	Severity       Severity   `json:"severity"`
 	Description    string     `json:"description"`
 	Evidence       []Evidence `json:"evidence"`
@@ -127,6 +159,8 @@ type DriftFinding struct {
 // Violation represents code behavior that contradicts declared spec constraints.
 type Violation struct {
 	ID          string   `json:"id"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	Delta       string   `json:"delta,omitempty"`
 	Severity    Severity `json:"severity"`
 	Description string   `json:"description"`
 	// SpecID is the SPEC item the code contradicts, as cited by the model.
@@ -175,6 +209,9 @@ type Meta struct {
 	// the model withdrew on seeing it, which are not in the report.
 	FindingsVerified  int `json:"findings_verified,omitempty"`
 	FindingsWithdrawn int `json:"findings_withdrawn,omitempty"`
+	// FindingsBaselined counts findings the baseline accepted, which are not
+	// in the report.
+	FindingsBaselined int `json:"findings_baselined,omitempty"`
 	// FindingsOutOfScope counts drift findings and violations dropped
 	// because they cite no file changed since Input.Since.
 	FindingsOutOfScope int `json:"findings_out_of_scope,omitempty"`
@@ -202,4 +239,7 @@ type PartialReport struct {
 	Drift      []DriftFinding `json:"drift"`
 	Violations []Violation    `json:"violations"`
 	Meta       Meta           `json:"meta"`
+	// Delta is set after the analysis, when the run is compared with the
+	// previous one (see internal/findings); it is never cached.
+	Delta *Delta `json:"delta,omitempty"`
 }

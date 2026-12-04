@@ -689,6 +689,17 @@ Give the model more evidence without sending source, and an opt-in check against
 
 Done when: tests show imports and doc summaries in the inventory, no other comment in any signature with comments parsed, docs dropped before signatures over the cap, verification removing a withdrawn finding while sending only CRITICAL findings' source, a failed verification keeping findings, and the cache key covering function bodies only with source on; the eval measures doc comments and verification against the previous run.
 
+Step 29: Fingerprints, baseline, and delta (internal/findings, baseline command)
+
+Identify findings across runs, let users accept findings, and report what changed since the last run (SPEC §29).
+- internal/findings: Locations (path:declared-name), Fingerprint, Items, Stamp; Baseline with LoadBaseline (optional default file; a malformed file is an error), Save (sorted), Add, Remove, and Suppress (same kind and a shared location); History keyed by Check {spec, plan, code root, phase, since} with Last, atomic Save, and ForRoot; Diff marks new or persisting by a shared location of any kind, lists resolved findings, skips baselined ones, and counts out-of-scope ones in a --since run; Apply runs them in order
+- schema: fingerprint and delta on drift findings and violations; Report.Delta {new, persisting, resolved, out_of_scope}; Meta.FindingsBaselined
+- CLI: --baseline (REALITYCHECK_BASELINE); history under the cache directory's history/; Apply after the analysis and before strict escalation and scoring; baseline add (fingerprints or unique prefixes, --all, --reason), remove, show (--json)
+- render: agent fingerprint, delta, summary.baselined, and the delta object; md [new] markers, fingerprints, Since last run and Baseline lines, and a resolved section; summary line new=, resolved=, baselined=
+- library: CheckOptions.BaselinePath and HistoryDir, both opt-in; Report.Delta
+
+Done when: unit tests cover fingerprint normalization, suppression by kind and location, baseline round trips and malformed files, the delta across runs (a kind flip and changed evidence persist, a fixed finding resolves, another phase is a separate check), and scope and baseline handling of previous findings; render tests cover every format; an integration test runs check twice, accepts a finding with baseline add by prefix, shows it left out, and shows that missing and malformed baselines exit 3; a library test shows both options are opt-in.
+
 ⸻
 
 Implementation Constraints (from SPEC)

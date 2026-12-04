@@ -301,7 +301,10 @@ intent in SPEC.md and PLAN.md.
 ## Common Pitfalls
 
 **The agent keeps re-introducing the same drift.**
-The agent may not be reading the spec carefully enough. Try running with `--strict` and `--profile strict-api` to make findings CRITICAL, which forces more aggressive correction.
+The agent may not be reading the spec carefully enough. Try running with `--strict` and `--profile strict-api` to make findings CRITICAL, which forces more aggressive correction. Each run compares its findings with the previous run of the same check: a finding marked `"delta": "persisting"` survived the agent's last attempt, and `delta.resolved` lists what its fixes actually cleared, so tell the agent to work on `new` and `persisting` findings and to confirm its fixes in `resolved`.
+
+**The same accepted drift fails the gate every run.**
+If a finding is intended (planned work, an authorized helper) and you would rather not change SPEC.md or PLAN.md, accept it: `realitycheck baseline add <fingerprint> --reason "..."`, with the fingerprint from the report. Commit `.realitycheck-baseline.json`; later findings of the same kind citing the same code are left out of the report and score and counted in `meta.findings_baselined`. Prefer updating the spec or plan when the code is part of the intended design: a baseline hides drift, it does not authorize it.
 
 **Findings cite paths that don't exist.**
 The LLM occasionally fabricates evidence. These findings have `"confidence": "LOW"` in the JSON output. Treat them as leads to investigate rather than confirmed problems.

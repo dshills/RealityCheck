@@ -221,3 +221,46 @@ func TestScopeInAgentAndMarkdown(t *testing.T) {
 		t.Error("an unscoped report should not mention scope")
 	}
 }
+
+func TestDeltaAndBaselineRendering(t *testing.T) {
+	r := agentFixture()
+	r.Meta = schema.Meta{CoverageComplete: true, FindingsBaselined: 2}
+	r.Drift[0].Fingerprint, r.Drift[0].Delta = "0123456789abcdef", schema.DeltaNew
+	r.Drift[1].Fingerprint, r.Drift[1].Delta = "fedcba9876543210", schema.DeltaPersisting
+	r.Delta = &schema.Delta{New: 1, Persisting: 2, Resolved: []schema.ResolvedFinding{
+		{Fingerprint: "aaaaaaaaaaaaaaaa", Kind: "violation", Description: "Delete removed records."},
+	}}
+
+	a := BuildAgentReport(r)
+	if a.Delta == nil || a.Delta.New != 1 || len(a.Delta.Resolved) != 1 || a.Delta.Resolved[0].Kind != "violation" {
+		t.Errorf("agent delta = %+v", a.Delta)
+	}
+	if a.Drift[0].Fingerprint != "0123456789abcdef" || a.Drift[0].Delta != schema.DeltaNew || a.Summary.Baselined != 2 {
+		t.Errorf("agent drift %+v, baselined %d", a.Drift[0], a.Summary.Baselined)
+	}
+
+	md := RenderMarkdown(r)
+	for _, want := range []string{
+		"**Since last run:** 1 new, 2 persisting, 1 resolved",
+		"**Baseline:** 2 accepted findings left out",
+		"<strong>DRIFT-001</strong> [WARN] [new] — Extra cache.",
+		"<strong>DRIFT-002</strong> [CRITICAL] — Undeclared",
+		"**Fingerprint:** `0123456789abcdef`",
+		"## Resolved Since Last Run",
+		"- violation `aaaaaaaaaaaaaaaa` — Delete removed records.",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	if got := SummaryLine(r); !strings.HasSuffix(got, " new=1 resolved=1 baselined=2") {
+		t.Errorf("summary line %q", got)
+	}
+
+	// Without history: no delta anywhere.
+	plain := &schema.Report{Meta: schema.Meta{CoverageComplete: true}}
+	out, _ := RenderAgent(plain)
+	if strings.Contains(string(out), "delta") || strings.Contains(RenderMarkdown(plain), "Since last run") || strings.Contains(SummaryLine(plain), "new=") {
+		t.Error("a report without a delta should not mention one")
+	}
+}

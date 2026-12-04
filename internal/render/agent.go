@@ -31,6 +31,7 @@ type AgentReport struct {
 	Gaps               []AgentGap       `json:"gaps"`
 	Drift              []AgentDrift     `json:"drift"`
 	Violations         []AgentViolation `json:"violations"`
+	Delta              *AgentDelta      `json:"delta,omitempty"`
 	NextActions        []AgentAction    `json:"next_actions"`
 	NextActionsOmitted int              `json:"next_actions_omitted,omitempty"`
 }
@@ -52,6 +53,25 @@ type AgentSummary struct {
 	Spec     StatusCounts   `json:"spec"`
 	Plan     StatusCounts   `json:"plan"`
 	Cached   bool           `json:"cached,omitempty"`
+	// Baselined counts findings the baseline accepted and left out.
+	Baselined int `json:"baselined,omitempty"`
+}
+
+// AgentDelta compares the findings with the previous run of the same
+// check: how many are new and how many persist, and the previous findings
+// now resolved. Each finding's own delta field says which it is.
+type AgentDelta struct {
+	New        int             `json:"new"`
+	Persisting int             `json:"persisting"`
+	Resolved   []AgentResolved `json:"resolved"`
+	OutOfScope int             `json:"out_of_scope,omitempty"`
+}
+
+// AgentResolved is a previous finding no longer reported.
+type AgentResolved struct {
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Kind        string `json:"kind"`
+	Description string `json:"description"`
 }
 
 // StatusCounts counts coverage entries by status.
@@ -74,6 +94,8 @@ type AgentGap struct {
 // AgentDrift is a drift finding.
 type AgentDrift struct {
 	ID             string          `json:"id"`
+	Fingerprint    string          `json:"fingerprint,omitempty"`
+	Delta          string          `json:"delta,omitempty"`
 	Severity       schema.Severity `json:"severity"`
 	Description    string          `json:"description"`
 	Evidence       []string        `json:"evidence,omitempty"`
@@ -83,6 +105,8 @@ type AgentDrift struct {
 // AgentViolation is a violation of a spec constraint.
 type AgentViolation struct {
 	ID          string          `json:"id"`
+	Fingerprint string          `json:"fingerprint,omitempty"`
+	Delta       string          `json:"delta,omitempty"`
 	Severity    schema.Severity `json:"severity"`
 	SpecID      string          `json:"spec_id,omitempty"`
 	Lines       string          `json:"lines,omitempty"`
@@ -136,11 +160,19 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 			Warn:     report.Summary.WarnCount,
 			Info:     report.Summary.InfoCount,
 			Cached:   report.Meta.Cached,
+
+			Baselined: report.Meta.FindingsBaselined,
 		},
 		Warnings:   agentWarnings(report.Meta, report.Input.Since),
 		Gaps:       []AgentGap{},
 		Drift:      []AgentDrift{},
 		Violations: []AgentViolation{},
+	}
+	if d := report.Delta; d != nil {
+		a.Delta = &AgentDelta{New: d.New, Persisting: d.Persisting, Resolved: []AgentResolved{}, OutOfScope: d.OutOfScope}
+		for _, r := range d.Resolved {
+			a.Delta.Resolved = append(a.Delta.Resolved, AgentResolved{Fingerprint: r.Fingerprint, Kind: r.Kind, Description: clip(r.Description)})
+		}
 	}
 	if report.Input.Phase != "" || report.Input.Since != "" {
 		a.Scope = &AgentScope{Phase: report.Input.Phase, Since: report.Input.Since}
@@ -192,13 +224,13 @@ func BuildAgentReport(report *schema.Report) AgentReport {
 
 	for _, d := range report.Drift {
 		a.Drift = append(a.Drift, AgentDrift{
-			ID: d.ID, Severity: d.Severity, Description: clip(d.Description),
+			ID: d.ID, Fingerprint: d.Fingerprint, Delta: d.Delta, Severity: d.Severity, Description: clip(d.Description),
 			Evidence: evidenceList(d.Evidence), Recommendation: clip(d.Recommendation),
 		})
 	}
 	for _, v := range report.Violations {
 		av := AgentViolation{
-			ID: v.ID, Severity: v.Severity, SpecID: v.SpecID, Description: clip(v.Description),
+			ID: v.ID, Fingerprint: v.Fingerprint, Delta: v.Delta, Severity: v.Severity, SpecID: v.SpecID, Description: clip(v.Description),
 			Evidence: evidenceList(v.Evidence), Blocking: v.Blocking,
 		}
 		if v.SpecID != "" {
@@ -251,7 +283,8 @@ func severityOrder(s schema.Severity) int {
 
 // SummaryLine is a one-line result for stderr, e.g.
 // "realitycheck: verdict=DRIFT_DETECTED score=86 critical=0 warn=2 info=0".
-// "provisional" and "cached" are appended when they apply.
+// "new=N resolved=N" (against the previous run), "baselined=N",
+// "provisional", and "cached" are appended when they apply.
 func SummaryLine(report *schema.Report) string {
 	if report == nil {
 		return "realitycheck: no report"
@@ -259,6 +292,12 @@ func SummaryLine(report *schema.Report) string {
 	line := fmt.Sprintf("realitycheck: verdict=%s score=%d critical=%d warn=%d info=%d",
 		report.Summary.Verdict, report.Summary.Score,
 		report.Summary.CriticalCount, report.Summary.WarnCount, report.Summary.InfoCount)
+	if d := report.Delta; d != nil {
+		line += fmt.Sprintf(" new=%d resolved=%d", d.New, len(d.Resolved))
+	}
+	if n := report.Meta.FindingsBaselined; n > 0 {
+		line += fmt.Sprintf(" baselined=%d", n)
+	}
 	if !report.Meta.CoverageComplete {
 		line += " provisional"
 	}
