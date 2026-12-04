@@ -225,6 +225,33 @@ The library does neither unless asked: `CheckOptions.BaselinePath` applies a
 baseline file, and `CheckOptions.HistoryDir` remembers runs and fills
 `Report.Delta`.
 
+### MCP server
+
+`realitycheck mcp` serves RealityCheck as a Model Context Protocol server over
+stdio, so an agent can call a check as a tool instead of running the CLI and
+reading its output. In Claude Code:
+
+```bash
+claude mcp add realitycheck -- realitycheck mcp --provider openrouter --model anthropic/claude-sonnet-5.5
+```
+
+It takes the run flags of `check` (`--provider`, `--model`, `--max-tokens`,
+`--timeout`, `--compare`, `--coverage-batch`, `--strict`, `--ignore`, …) and
+their environment variables; they set the defaults of every call. Two tools:
+
+- `check`: `spec` or `spec_text`, `plan` or `plan_text`, and optionally
+  `code_root`, `phase`, `since`, `changed_only`, `strict`, `compare`,
+  `baseline`, and `format` (`agent`, the default, `json`, or `md`). Returns
+  the report. Paths are relative to the server's working directory.
+- `baseline_add`: `fingerprints` or `all`, with `reason`, `code_root`, and
+  `baseline`, as `realitycheck baseline add`.
+
+Results are cached and runs remembered as by `check`, so a repeated call over
+unchanged input returns at once and `baseline_add` can accept the last
+check's findings. Errors come back as tool errors with the reason. A check of
+a large spec can take minutes; raise the client's tool timeout if it gives up
+first.
+
 ---
 
 ## Output
@@ -571,7 +598,8 @@ that rule, so behavior a name only implies counts as missing evidence.
 ## Architecture
 
 ```
-cmd/realitycheck/     CLI entry point (cobra)
+cmd/realitycheck/     CLI entry point (cobra) and the MCP server
+pkg/realitycheck/     Library API: Check, rendering, schema types
 internal/schema/      Canonical data types
 internal/spec/        SPEC.md parser
 internal/plan/        PLAN.md parser

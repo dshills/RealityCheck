@@ -83,6 +83,7 @@ realitycheck cache clear
 realitycheck baseline add <fingerprint>... [--reason <text>] | --all
 realitycheck baseline remove <fingerprint>...
 realitycheck baseline show [--json]
+realitycheck mcp [run flags]
 
 check analyzes code against a spec and plan. path may be:
 	•	repository root
@@ -91,7 +92,7 @@ check analyzes code against a spec and plan. path may be:
 
 cache show prints the result cache directory, its entry count, and its total size in bytes. cache clear removes every cached result and prints how many were removed. Both cache commands exit 1 if the cache directory cannot be located, created, or read (§23).
 
-The baseline commands manage the baseline of accepted findings (§29).
+The baseline commands manage the baseline of accepted findings (§29). mcp serves check and baseline add as tools of a Model Context Protocol server (§32).
 
 ⸻
 
@@ -737,3 +738,18 @@ Models disagree, and one model's finding is weaker evidence than two models' agr
 	•	The --model run failing fails the check, with its exit code. A compared model that fails (provider error, timeout, or invalid output after the repair) is left out: a warning is always printed to stderr, meta.models_failed records it, and the consensus is among the models that answered. When none answered, the findings are scored as in a run without --compare and carry no consensus.
 	•	--timeout bounds each model's calls. meta.usage totals every model's calls; cost_usd is present only when every model that made calls reported one. meta.cached is true only when every model's result came from the cache.
 	•	Strict escalation (§17), the baseline, fingerprints, and the delta (§29) apply to the merged findings, after the merge.
+
+⸻
+
+32. MCP Server
+
+realitycheck mcp runs a Model Context Protocol server over stdin and stdout, so an agent harness can call a check as a tool instead of running the CLI and reading its output. It is built on the library (§24) and the official Go SDK (github.com/modelcontextprotocol/go-sdk).
+	•	Flags: the run flags of check that choose the model and how it runs (--provider, --model, --temperature, --max-tokens, --timeout, --profile, --strict, --structured-output, --prompt-cache, --coverage-batch, --concurrency, --coverage-model, --compare, --ignore, --include-tests, --doc-comments, --include-source, --all-items, --no-cache, --offline, --debug), with the same environment variables and defaults. They are validated when the server starts, as check validates them (exit 3); they set the defaults of every call. The API key is checked per call.
+	•	Results are cached in the directory check uses unless --no-cache (a directory that cannot be used is a warning on stderr, and calls run uncached), and every call's run is remembered for the delta and baseline_add as check does (§29).
+	•	Nothing but protocol messages is written to stdout; warnings and --debug output go to stderr.
+
+Tool check. Arguments: spec or spec_text, plan or plan_text (exactly one of each; paths are relative to the server's working directory), code_root (default: the working directory), phase, since, changed_only (since HEAD; not with since), strict (on when the flag or the argument says so), compare (replaces --compare for the call), format (agent, the default, json, or md), and baseline (a file; none for none; by default the code root's .realitycheck-baseline.json when it exists). It returns the rendered report as text. md lists every coverage row, as the library's RenderReport does. --severity-threshold, --fail-on, and --out have no equivalent: the caller reads the verdict.
+
+Tool baseline_add. Arguments: code_root, fingerprints or all (exactly one), reason, and baseline (default: .realitycheck-baseline.json in the code root). It does what baseline add does (§29) and returns its lines.
+
+A tool's failure is a tool error result (isError) whose text says what went wrong: for check, an invalid argument, or the library's error kind (input, provider, model_output, internal) and message; for baseline_add, the message baseline add would print. Protocol errors are left to the SDK.

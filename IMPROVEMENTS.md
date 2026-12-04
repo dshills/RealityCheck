@@ -354,6 +354,12 @@ code and two INFO notes of sonnet's.
 
 ### 18. In-process / MCP surface
 **Speed**
+**Status: done.** `pkg/realitycheck` already matched the CLI's options;
+`realitycheck mcp` now serves it as a stdio MCP server (official Go SDK)
+with two tools: `check` (spec and plan as paths or text, phase, since,
+compare, strict; returns the agent report by default) and `baseline_add`.
+The run flags set every call's defaults; results are cached and runs
+remembered as by `check`.
 - The untracked `pkg/realitycheck` library API (spec/plan from text, ignore
   patterns, structured errors) is the right direction. Finishing it enables an
   MCP tool or a harness-side call that skips file juggling and lets the result

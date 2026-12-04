@@ -50,16 +50,20 @@ type exitError struct {
 
 func (e *exitError) Error() string { return e.msg }
 
-func main() {
+// newRootCmd builds the command tree.
+func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "realitycheck",
 		Short:         "Intent enforcement for agentic coding systems",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	root.AddCommand(newCheckCmd(), newCacheCmd(), newBaselineCmd())
+	root.AddCommand(newCheckCmd(), newCacheCmd(), newBaselineCmd(), newMCPCmd())
+	return root
+}
 
-	if err := root.Execute(); err != nil {
+func main() {
+	if err := newRootCmd().Execute(); err != nil {
 		var ee *exitError
 		if errors.As(err, &ee) {
 			if ee.msg != "" {
@@ -118,6 +122,33 @@ type checkFlags struct {
 	historyDir string
 }
 
+// registerRunFlags registers the flags that choose the model and how a
+// check runs, shared by check and mcp (where they set every tool call's
+// defaults).
+func registerRunFlags(cmd *cobra.Command, f *checkFlags) {
+	cmd.Flags().StringVar(&f.profileName, "profile", "general", "enforcement profile name (env: REALITYCHECK_PROFILE)")
+	cmd.Flags().StringVar(&f.provider, "provider", "anthropic", "LLM provider: anthropic (alias claude), openai, openrouter, google (alias gemini) (env: REALITYCHECK_LLM_PROVIDER)")
+	cmd.Flags().BoolVar(&f.strict, "strict", false, "strict mode: escalate drift severities and treat unclear coverage as NOT_IMPLEMENTED (env: REALITYCHECK_STRICT)")
+	cmd.Flags().IntVar(&f.maxTokens, "max-tokens", llm.DefaultMaxTokens, "maximum tokens for LLM response (env: REALITYCHECK_LLM_MAX_TOKENS)")
+	cmd.Flags().Float64Var(&f.temperature, "temperature", 0.2, "LLM temperature (env: REALITYCHECK_LLM_TEMPERATURE)")
+	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-opus-4-6 / gpt-4o / anthropic/claude-sonnet-5.5 for openrouter / gemini-2.5-flash) (env: REALITYCHECK_LLM_MODEL)")
+	cmd.Flags().BoolVar(&f.promptCache, "prompt-cache", true, "ask providers that cache only marked prompts (Anthropic, directly or through OpenRouter) to cache the system prompt, spec, and plan, so a repair and a rerun within 5 minutes read them at a tenth of the price; a run that is not repeated pays 25% more for them (env: REALITYCHECK_PROMPT_CACHE)")
+	cmd.Flags().IntVar(&f.coverageBatch, "coverage-batch", llm.DefaultCoverageBatch, "when the spec and plan have more required items than this, assess coverage in batches of this many, concurrently, apart from one call for drift and violations; 0 for one call for everything (env: REALITYCHECK_COVERAGE_BATCH)")
+	cmd.Flags().IntVar(&f.concurrency, "concurrency", llm.DefaultConcurrency, "model calls in flight at once when coverage is assessed in batches (env: REALITYCHECK_CONCURRENCY)")
+	cmd.Flags().StringVar(&f.coverageModel, "coverage-model", "", "model for coverage (same provider), e.g. a faster, cheaper one, while --model reports drift and violations; coverage is then always assessed apart (env: REALITYCHECK_COVERAGE_MODEL)")
+	cmd.Flags().StringSliceVar(&f.compare, "compare", nil, "also ask these models, as provider:model (or provider for its default model), for drift and violations, in parallel; repeatable or comma-separated. Findings every model reports count as usual; the others are listed with consensus false and do not count toward the score or verdict. Coverage comes from --model alone (env: REALITYCHECK_COMPARE)")
+	cmd.Flags().DurationVar(&f.timeout, "timeout", llm.DefaultTimeout, "limit on the run's model calls, retries included (e.g. 5m, 90s); 0 for none (env: REALITYCHECK_TIMEOUT)")
+	cmd.Flags().BoolVar(&f.offline, "offline", false, "skip API key pre-flight check; use when operating with an injected mock provider or cached data")
+	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
+	cmd.Flags().StringSliceVar(&f.ignore, "ignore", nil, "glob of paths to leave out of the code inventory; repeatable or comma-separated. Without \"/\" it matches any directory or file name (\"generated\", \"*.pb.go\"); with \"/\" it matches a path from the code root (\"internal/gen\") (env: REALITYCHECK_IGNORE)")
+	cmd.Flags().BoolVar(&f.includeTests, "include-tests", true, "include test files and test functions in the code inventory (env: REALITYCHECK_INCLUDE_TESTS)")
+	cmd.Flags().StringVar(&f.includeSource, "include-source", "none", "none, or cited: send the source of the Go declarations that CRITICAL findings cite in one more model call, which confirms or withdraws each finding. Sends source code to the provider (env: REALITYCHECK_INCLUDE_SOURCE)")
+	cmd.Flags().BoolVar(&f.docComments, "doc-comments", true, "include the first sentence of exported Go declarations' doc comments in the code inventory; false sends only names and signatures (env: REALITYCHECK_DOC_COMMENTS)")
+	cmd.Flags().BoolVar(&f.allItems, "all-items", false, "require coverage for every parsed item, not only requirements and plan steps (env: REALITYCHECK_ALL_ITEMS)")
+	cmd.Flags().BoolVar(&f.debug, "debug", false, "dump assembled prompt to stderr")
+	cmd.Flags().BoolVar(&f.noCache, "no-cache", false, "do not read or write the result cache in $XDG_CACHE_HOME/realitycheck (env: REALITYCHECK_NO_CACHE)")
+}
+
 func newCheckCmd() *cobra.Command {
 	var f checkFlags
 
@@ -145,6 +176,7 @@ func newCheckCmd() *cobra.Command {
 		},
 	}
 
+	registerRunFlags(cmd, &f)
 	cmd.Flags().StringVar(&f.specFile, "spec", "", "path to SPEC.md (required)")
 	cmd.Flags().StringVar(&f.planFile, "plan", "", "path to PLAN.md (required)")
 	cmd.Flags().StringVar(&f.codeRoot, "code-root", "", "root of the code to analyze (default: path arg or cwd)")
@@ -154,31 +186,10 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().StringVar(&f.since, "since", "", "report drift and violations only for files changed since this git ref (committed, staged, unstaged, or untracked); coverage still covers everything (env: REALITYCHECK_SINCE)")
 	cmd.Flags().BoolVar(&f.changedOnly, "changed-only", false, "like --since HEAD: report drift and violations only for uncommitted changes (env: REALITYCHECK_CHANGED_ONLY)")
 	cmd.Flags().StringVar(&f.out, "out", "", "write output to this file instead of stdout")
-	cmd.Flags().StringVar(&f.profileName, "profile", "general", "enforcement profile name (env: REALITYCHECK_PROFILE)")
-	cmd.Flags().StringVar(&f.provider, "provider", "anthropic", "LLM provider: anthropic (alias claude), openai, openrouter, google (alias gemini) (env: REALITYCHECK_LLM_PROVIDER)")
-	cmd.Flags().BoolVar(&f.strict, "strict", false, "strict mode: escalate drift severities and treat unclear coverage as NOT_IMPLEMENTED (env: REALITYCHECK_STRICT)")
 	cmd.Flags().StringVar(&f.failOn, "fail-on", "", "exit 2 if verdict >= this level (ALIGNED|PARTIALLY_ALIGNED|DRIFT_DETECTED|VIOLATION) (env: REALITYCHECK_FAIL_ON)")
 	cmd.Flags().StringVar(&f.severityThreshold, "severity-threshold", "", "filter findings below this severity from output (INFO|WARN|CRITICAL); does not affect scoring (env: REALITYCHECK_SEVERITY_THRESHOLD)")
-	cmd.Flags().IntVar(&f.maxTokens, "max-tokens", llm.DefaultMaxTokens, "maximum tokens for LLM response (env: REALITYCHECK_LLM_MAX_TOKENS)")
-	cmd.Flags().Float64Var(&f.temperature, "temperature", 0.2, "LLM temperature (env: REALITYCHECK_LLM_TEMPERATURE)")
-	cmd.Flags().StringVar(&f.model, "model", "", "model ID (default varies by provider: claude-opus-4-6 / gpt-4o / anthropic/claude-sonnet-5.5 for openrouter / gemini-2.5-flash) (env: REALITYCHECK_LLM_MODEL)")
-	cmd.Flags().BoolVar(&f.promptCache, "prompt-cache", true, "ask providers that cache only marked prompts (Anthropic, directly or through OpenRouter) to cache the system prompt, spec, and plan, so a repair and a rerun within 5 minutes read them at a tenth of the price; a run that is not repeated pays 25% more for them (env: REALITYCHECK_PROMPT_CACHE)")
-	cmd.Flags().IntVar(&f.coverageBatch, "coverage-batch", llm.DefaultCoverageBatch, "when the spec and plan have more required items than this, assess coverage in batches of this many, concurrently, apart from one call for drift and violations; 0 for one call for everything (env: REALITYCHECK_COVERAGE_BATCH)")
-	cmd.Flags().IntVar(&f.concurrency, "concurrency", llm.DefaultConcurrency, "model calls in flight at once when coverage is assessed in batches (env: REALITYCHECK_CONCURRENCY)")
-	cmd.Flags().StringVar(&f.coverageModel, "coverage-model", "", "model for coverage (same provider), e.g. a faster, cheaper one, while --model reports drift and violations; coverage is then always assessed apart (env: REALITYCHECK_COVERAGE_MODEL)")
-	cmd.Flags().StringSliceVar(&f.compare, "compare", nil, "also ask these models, as provider:model (or provider for its default model), for drift and violations, in parallel; repeatable or comma-separated. Findings every model reports count as usual; the others are listed with consensus false and do not count toward the score or verdict. Coverage comes from --model alone (env: REALITYCHECK_COMPARE)")
-	cmd.Flags().DurationVar(&f.timeout, "timeout", llm.DefaultTimeout, "limit on the run's model calls, retries included (e.g. 5m, 90s); 0 for none (env: REALITYCHECK_TIMEOUT)")
-	cmd.Flags().BoolVar(&f.offline, "offline", false, "skip API key pre-flight check; use when operating with an injected mock provider or cached data")
-	cmd.Flags().BoolVar(&f.structuredOutput, "structured-output", true, "constrain model output with the provider's native JSON schema support; disable for models that reject it (env: REALITYCHECK_STRUCTURED_OUTPUT)")
-	cmd.Flags().StringSliceVar(&f.ignore, "ignore", nil, "glob of paths to leave out of the code inventory; repeatable or comma-separated. Without \"/\" it matches any directory or file name (\"generated\", \"*.pb.go\"); with \"/\" it matches a path from the code root (\"internal/gen\") (env: REALITYCHECK_IGNORE)")
-	cmd.Flags().BoolVar(&f.includeTests, "include-tests", true, "include test files and test functions in the code inventory (env: REALITYCHECK_INCLUDE_TESTS)")
-	cmd.Flags().StringVar(&f.includeSource, "include-source", "none", "none, or cited: send the source of the Go declarations that CRITICAL findings cite in one more model call, which confirms or withdraws each finding. Sends source code to the provider (env: REALITYCHECK_INCLUDE_SOURCE)")
-	cmd.Flags().BoolVar(&f.docComments, "doc-comments", true, "include the first sentence of exported Go declarations' doc comments in the code inventory; false sends only names and signatures (env: REALITYCHECK_DOC_COMMENTS)")
-	cmd.Flags().BoolVar(&f.allItems, "all-items", false, "require coverage for every parsed item, not only requirements and plan steps (env: REALITYCHECK_ALL_ITEMS)")
 	cmd.Flags().BoolVar(&f.verbose, "verbose", false, "print execution trace to stderr")
-	cmd.Flags().BoolVar(&f.debug, "debug", false, "dump assembled prompt to stderr")
 	cmd.Flags().StringVar(&f.baseline, "baseline", "", "file of accepted findings to leave out of the report and score (default: "+findings.DefaultBaselineName+" in the code root, if present; \"none\" applies none). Manage it with realitycheck baseline (env: REALITYCHECK_BASELINE)")
-	cmd.Flags().BoolVar(&f.noCache, "no-cache", false, "do not read or write the result cache in $XDG_CACHE_HOME/realitycheck (env: REALITYCHECK_NO_CACHE)")
 
 	return cmd
 }

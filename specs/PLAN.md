@@ -753,6 +753,14 @@ Compare drift findings and violations across models in one run and score only th
 
 Done when: unit tests show the merge (shared locations across kinds, receiver forms, findings citing nothing, three models), unconfirmed findings left out of score and verdict, a compared model asked only for findings, a failed compared model left out with the run still passing, a failed --model run failing the check, a repeated run served from the cache, and the agent and md output; an integration test shows --fail-on passing when only one model reports the finding and failing when both do; invalid --compare entries exit 3.
 
+Step 35: MCP server
+
+Serve check and baseline add as MCP tools (SPEC §32).
+- cmd/realitycheck: registerRunFlags shares the model and run flags between check and mcp; acceptFindings is baseline add's work, shared with the tool
+- mcp command: validates the run flags, sets the cache and history directories as check does, and serves the check tool (arguments to CheckOptions over the flag defaults, pkg/realitycheck.Check, RenderReport, agent by default) and the baseline_add tool over stdio with github.com/modelcontextprotocol/go-sdk
+
+Done when: tests over the SDK's in-memory transport list both tools, run a check that returns the agent report, accept its finding with baseline_add, and see a second check leave it out; spec and plan as text work; invalid arguments, input and provider errors come back as tool errors; invalid run flags stop the server with exit 3; and the built binary answers initialize and tools/list over stdio.
+
 ⸻
 
 Implementation Constraints (from SPEC)

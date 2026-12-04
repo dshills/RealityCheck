@@ -95,41 +95,13 @@ func newBaselineAddCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dir, err := cache.DefaultDir()
+			lines, err := acceptFindings(bl, root, args, all, reason)
 			if err != nil {
-				return &exitError{exitCodeGeneral, fmt.Sprintf("error: %v", err)}
-			}
-			runs := findings.OpenHistory(filepath.Join(dir, "history")).ForRoot(root)
-			if len(runs) == 0 {
-				return &exitError{exitCodeBadInput, fmt.Sprintf("error: no remembered check of %s; run realitycheck check first", root)}
-			}
-			var items []findings.Item
-			if all {
-				items = runs[0].Items()
-			} else {
-				runItems := make([][]findings.Item, len(runs))
-				for i := range runs {
-					runItems[i] = runs[i].Items()
-				}
-				for _, fp := range args {
-					found, err := lookup(runItems, fp)
-					if err != nil {
-						return &exitError{exitCodeBadInput, fmt.Sprintf("error: %v in the last checks of %s", err, root)}
-					}
-					items = append(items, found...)
-				}
+				return err
 			}
 			out := cmd.OutOrStdout()
-			for _, it := range items {
-				if it.Fingerprint == "" {
-					_, _ = fmt.Fprintf(out, "skipped %s %s: it cites no file\n", it.Kind, it.ID)
-					continue
-				}
-				verb := "updated"
-				if bl.Add(it, reason) {
-					verb = "accepted"
-				}
-				_, _ = fmt.Fprintf(out, "%s %s %s: %s\n", verb, it.Kind, it.Fingerprint, it.Description)
+			for _, l := range lines {
+				_, _ = fmt.Fprintln(out, l)
 			}
 			if err := saveBaseline(bl, path); err != nil {
 				return err
@@ -142,6 +114,49 @@ func newBaselineAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&reason, "reason", "", "why the findings are accepted, kept in the baseline")
 	cmd.Flags().BoolVar(&all, "all", false, "accept every finding of the most recent check of the code root")
 	return cmd
+}
+
+// acceptFindings adds to bl the findings of the remembered checks of root
+// with the given fingerprints, or with all, every finding of the most
+// recent check, and returns a line for each finding.
+func acceptFindings(bl *findings.Baseline, root string, fingerprints []string, all bool, reason string) ([]string, error) {
+	dir, err := cache.DefaultDir()
+	if err != nil {
+		return nil, &exitError{exitCodeGeneral, fmt.Sprintf("error: %v", err)}
+	}
+	runs := findings.OpenHistory(filepath.Join(dir, "history")).ForRoot(root)
+	if len(runs) == 0 {
+		return nil, &exitError{exitCodeBadInput, fmt.Sprintf("error: no remembered check of %s; run realitycheck check first", root)}
+	}
+	var items []findings.Item
+	if all {
+		items = runs[0].Items()
+	} else {
+		runItems := make([][]findings.Item, len(runs))
+		for i := range runs {
+			runItems[i] = runs[i].Items()
+		}
+		for _, fp := range fingerprints {
+			found, err := lookup(runItems, fp)
+			if err != nil {
+				return nil, &exitError{exitCodeBadInput, fmt.Sprintf("error: %v in the last checks of %s", err, root)}
+			}
+			items = append(items, found...)
+		}
+	}
+	var lines []string
+	for _, it := range items {
+		if it.Fingerprint == "" {
+			lines = append(lines, fmt.Sprintf("skipped %s %s: it cites no file", it.Kind, it.ID))
+			continue
+		}
+		verb := "updated"
+		if bl.Add(it, reason) {
+			verb = "accepted"
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %s: %s", verb, it.Kind, it.Fingerprint, it.Description))
+	}
+	return lines, nil
 }
 
 // lookup finds a fingerprint in the remembered runs, newest first, and
