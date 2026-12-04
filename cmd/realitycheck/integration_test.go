@@ -961,3 +961,23 @@ func TestIntegration_Timeout(t *testing.T) {
 		t.Errorf("REALITYCHECK_TIMEOUT: %v", err)
 	}
 }
+
+func TestIntegration_VerboseUsageLine(t *testing.T) {
+	injectMock(t, []string{alignedMockResponse})
+	f := baseFlags(t, "aligned")
+	f.verbose = true
+	var err error
+	stderr := captureStderr(t, func() { err = runCheck(context.Background(), f) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "] usage: 1 call, 0 input tokens, 0 output tokens") {
+		t.Errorf("--verbose should print the usage line:\n%s", stderr)
+	}
+	f.verbose = false
+	f.out = tempOut(t)
+	injectMock(t, []string{alignedMockResponse})
+	if stderr := captureStderr(t, func() { _ = runCheck(context.Background(), f) }); strings.Contains(stderr, "usage:") {
+		t.Errorf("without --verbose there is no usage line:\n%s", stderr)
+	}
+}

@@ -329,11 +329,22 @@ violations are complete is never trusted and goes through JSON repair instead.
 
 ### Usage and cost
 
-`meta.usage` reports what the run's model calls consumed: `calls`, `input_tokens`
-(cached prompt tokens included), `output_tokens` (hidden reasoning included),
-and `cost_usd` when the provider reports a charge. OpenRouter does, so with
-`--provider openrouter` the cost is the actual charge; other providers report
-tokens only. A cached result has no `usage`, since no call was made.
+`meta.usage` reports what the run's model calls consumed: `calls`, `retries`,
+`input_tokens` (cached prompt tokens included), `cache_read_tokens` (the part
+of the input the provider served from its prompt cache, billed at a
+discount), `output_tokens` (hidden reasoning included), and `cost_usd` when
+the provider reports a charge. OpenRouter does, so with `--provider
+openrouter` the cost is the actual charge; other providers report tokens
+only. A cached result has no `usage`, since no call was made. `--verbose`
+prints the same as one line:
+
+```
+[30.339s] usage: 1 call, 2,384 input tokens (2,381 from cache), 1,796 output tokens
+```
+
+OpenAI and Gemini cache a repeated prompt prefix on their own; Anthropic
+models (directly or through OpenRouter) cache nothing unless the request
+marks the prefix, which RealityCheck does not do yet.
 
 ### Choosing a model
 

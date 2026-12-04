@@ -710,6 +710,14 @@ Make provider calls resilient and bounded (SPEC §18 "Request retries" and "Time
 
 Done when: tests drive real provider clients against a scripted server through 429 with Retry-After, repeated 503, a final 400, x-should-retry: false, OpenRouter's budget 402 and an ordinary 402, in-band 502 and client errors, a dropped connection, Anthropic 529, and an Anthropic mid-stream overload, checking request counts, retry counts, warnings, and cost reporting; classification covers Gemini errors and cancellation; a wait past the deadline is not started; and Analyze, the CLI, and the library report the timeout as such.
 
+Step 31: Prompt cache tokens and the verbose usage line
+
+Show what the run cost and whether prompt caching is working (SPEC §10 meta.usage).
+- internal/llm: Usage.CacheReadTokens from Anthropic cache_read_input_tokens, OpenAI and OpenRouter prompt_tokens_details.cached_tokens, and Gemini cachedContentTokenCount; the meter totals it into schema.Usage.CacheReadTokens (cache_read_tokens)
+- internal/render: UsageLine formats meta.usage on one line; the CLI logs it under --verbose after the model calls; the library exports UsageLine; eval results record cache_read_tokens
+
+Done when: tests read cached tokens from each provider's response, total them across a repair call, format the usage line (nil usage, singular, retries, cache, cost), and show the CLI prints it only with --verbose.
+
 ⸻
 
 Implementation Constraints (from SPEC)

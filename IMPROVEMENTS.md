@@ -292,10 +292,13 @@ report from a reasoning model takes longer.
 
 ### 16. Token and cost visibility
 **Tokens**
-**Status: mostly done** (with the model eval). `meta.usage` records calls,
-input tokens (cached included), output tokens (reasoning included), and the
-provider-reported cost, which OpenRouter gives. Still open: a separate
-`cache_read_tokens`, and a usage line under `--verbose`.
+**Status: done.** `meta.usage` records calls, retries, input tokens (cached
+included), `cache_read_tokens`, output tokens (reasoning included), and the
+provider-reported cost, which OpenRouter gives; `--verbose` prints it as one
+line. A live check: a repeated gpt-6.1-sol run read 2,381 of 2,384 input
+tokens from OpenAI's prompt cache, while claude-haiku-5.5 through OpenRouter
+read none, since Anthropic caches only a prefix marked with `cache_control`
+(item 9).
 - Record provider usage (`input_tokens`, `output_tokens`, `cache_read_tokens`,
   calls) in `meta` and in `--verbose`. Without this there is no way to see
   whether items 7–12 are working in a given environment.

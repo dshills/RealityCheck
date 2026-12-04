@@ -73,6 +73,9 @@ type Response struct {
 type Usage struct {
 	InputTokens  int64
 	OutputTokens int64
+	// CacheReadTokens is the part of InputTokens served from the
+	// provider's prompt cache, billed at a discount.
+	CacheReadTokens int64
 	// CostUSD is the charge the provider reported for the call; CostKnown
 	// is false when it reported none (only OpenRouter reports one).
 	CostUSD   float64
@@ -88,6 +91,7 @@ type meter struct {
 	calls       int
 	retries     int
 	in, out     int64
+	cacheRead   int64
 	cost        float64
 	costUnknown bool
 }
@@ -118,6 +122,7 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 	}
 	m.in += resp.Usage.InputTokens
 	m.out += resp.Usage.OutputTokens
+	m.cacheRead += resp.Usage.CacheReadTokens
 	if resp.Usage.CostKnown {
 		m.cost += resp.Usage.CostUSD
 	} else {
@@ -128,7 +133,7 @@ func (m *meter) Generate(ctx context.Context, req Request) (Response, error) {
 
 // usage reports the totals; the cost only when every call reported one.
 func (m *meter) usage() *schema.Usage {
-	u := &schema.Usage{Calls: m.calls, Retries: m.retries, InputTokens: m.in, OutputTokens: m.out}
+	u := &schema.Usage{Calls: m.calls, Retries: m.retries, InputTokens: m.in, OutputTokens: m.out, CacheReadTokens: m.cacheRead}
 	if m.calls > 0 && !m.costUnknown {
 		cost := m.cost
 		u.CostUSD = &cost
@@ -1356,7 +1361,8 @@ func anthropicResponse(msg *anthropic.Message) (Response, error) {
 	}
 	u := msg.Usage
 	return Response{Text: strings.Join(parts, ""), Truncated: truncated, Usage: Usage{
-		InputTokens:  u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
-		OutputTokens: u.OutputTokens,
+		InputTokens:     u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+		OutputTokens:    u.OutputTokens,
+		CacheReadTokens: u.CacheReadInputTokens,
 	}}, nil
 }

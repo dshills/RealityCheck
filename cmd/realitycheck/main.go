@@ -456,6 +456,7 @@ func runCheck(ctx context.Context, f checkFlags) error {
 		logVerbose("result served from cache; no LLM call made")
 	} else {
 		logVerbose("LLM response received and validated")
+		logVerbose(render.UsageLine(partial.Meta.Usage))
 	}
 	if !partial.Meta.CoverageComplete {
 		// Always printed: an agent gating on the score must know it is provisional.

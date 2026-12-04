@@ -392,7 +392,7 @@ func TestAnalyze_TotalsUsageAcrossCalls(t *testing.T) {
 		usage    []Usage
 		wantCost *float64
 	}{
-		"all costs known": {[]Usage{{InputTokens: 100, OutputTokens: 10, CostUSD: 0.01, CostKnown: true}, {InputTokens: 200, OutputTokens: 20, CostUSD: 0.02, CostKnown: true}}, ptr(0.03)},
+		"all costs known": {[]Usage{{InputTokens: 100, OutputTokens: 10, CostUSD: 0.01, CostKnown: true}, {InputTokens: 200, CacheReadTokens: 64, OutputTokens: 20, CostUSD: 0.02, CostKnown: true}}, ptr(0.03)},
 		"one cost unknown": {[]Usage{{InputTokens: 100, OutputTokens: 10, CostUSD: 0.01, CostKnown: true}, {InputTokens: 200, OutputTokens: 20}}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -406,7 +406,8 @@ func TestAnalyze_TotalsUsageAcrossCalls(t *testing.T) {
 				t.Fatal(err)
 			}
 			u := r.Meta.Usage
-			if u == nil || u.Calls != 2 || u.InputTokens != 300 || u.OutputTokens != 30 {
+			wantCache := tc.usage[0].CacheReadTokens + tc.usage[1].CacheReadTokens
+			if u == nil || u.Calls != 2 || u.InputTokens != 300 || u.OutputTokens != 30 || u.CacheReadTokens != wantCache {
 				t.Fatalf("usage = %+v", u)
 			}
 			if (u.CostUSD == nil) != (tc.wantCost == nil) || (u.CostUSD != nil && math.Abs(*u.CostUSD-*tc.wantCost) > 1e-12) {

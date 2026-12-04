@@ -229,10 +229,13 @@ type Usage struct {
 	Calls int `json:"calls"`
 	// Retries counts calls repeated after a transient failure (a rate
 	// limit, a server error, a dropped connection); Calls does not.
-	Retries      int      `json:"retries,omitempty"`
-	InputTokens  int64    `json:"input_tokens"`
-	OutputTokens int64    `json:"output_tokens"`
-	CostUSD      *float64 `json:"cost_usd,omitempty"`
+	Retries      int   `json:"retries,omitempty"`
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+	// CacheReadTokens is the part of InputTokens the provider served from
+	// its prompt cache.
+	CacheReadTokens int64    `json:"cache_read_tokens,omitempty"`
+	CostUSD         *float64 `json:"cost_usd,omitempty"`
 }
 
 // PartialReport contains only the fields populated by the LLM.

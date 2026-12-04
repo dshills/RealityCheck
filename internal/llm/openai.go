@@ -155,7 +155,11 @@ func openaiResponse(name string, resp *openai.ChatCompletion) (Response, error) 
 	if choice.Message.Content == "" && !truncated {
 		return Response{}, fmt.Errorf("%s: response contained no content", name)
 	}
-	usage := Usage{InputTokens: resp.Usage.PromptTokens, OutputTokens: resp.Usage.CompletionTokens}
+	usage := Usage{
+		InputTokens:     resp.Usage.PromptTokens,
+		OutputTokens:    resp.Usage.CompletionTokens,
+		CacheReadTokens: resp.Usage.PromptTokensDetails.CachedTokens,
+	}
 	usage.CostUSD, usage.CostKnown = reportedCost(resp.RawJSON())
 	return Response{Text: choice.Message.Content, Truncated: truncated, Usage: usage}, nil
 }

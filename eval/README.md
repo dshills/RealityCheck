@@ -31,7 +31,7 @@ checks every case with each model. With the defaults that is 4 cases, each clean
 
 Each check goes through `realitycheck.Check` with the CLI's defaults and no result cache, so repeated runs measure the model's real spread rather than replaying a stored answer. A check OpenRouter refuses for its in-flight budget (402 `in_flight_budget_exhausted`) is retried after a minute, up to five times; that is the account's state, not the model's.
 
-A results directory holds `config.json` (the run's settings), `cases/` (what was checked), `reports/` (every full report), `results.jsonl` (one graded check per line), and `summary.md`. Seconds per run time the attempt that answered, not waits for OpenRouter's budget. `eval/results/` is not committed.
+A results directory holds `config.json` (the run's settings), `cases/` (what was checked), `reports/` (every full report), `results.jsonl` (one graded check per line, with its calls, input, cached input, and output tokens, and reported cost), and `summary.md`. Seconds per run time the attempt that answered, not waits for OpenRouter's budget. `eval/results/` is not committed.
 
 ## What is in the corpus
 

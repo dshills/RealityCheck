@@ -373,6 +373,16 @@ func BuildReport(partial *PartialReport, opts BuildReportOptions) *Report {
 // "realitycheck: verdict=DRIFT_DETECTED score=86 critical=0 warn=2 info=0".
 func SummaryLine(report *Report) string { return render.SummaryLine(report) }
 
+// UsageLine is the CLI's --verbose usage line for a report's
+// Meta.Usage, e.g. "usage: 1 call, 5,127 input tokens (3,072 from cache),
+// 3,710 output tokens, $0.0024 reported cost".
+func UsageLine(report *Report) string {
+	if report == nil {
+		return render.UsageLine(nil)
+	}
+	return render.UsageLine(report.Meta.Usage)
+}
+
 // RenderReport renders report as "json" (the full report; also ""),
 // "agent" (compact JSON with gaps, findings, and next actions), or "md"
 // (Markdown with every coverage row).

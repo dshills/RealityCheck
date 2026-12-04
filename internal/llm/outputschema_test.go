@@ -206,3 +206,22 @@ func TestProviderResponses_EmptyButTruncated(t *testing.T) {
 		t.Errorf("anthropic text: %+v, %v", a, err)
 	}
 }
+
+func TestResponses_CacheReadTokens(t *testing.T) {
+	g, err := googleResponse(&genai.GenerateContentResponse{
+		Candidates:    []*genai.Candidate{{Content: genai.NewContentFromText("{}", genai.RoleModel), FinishReason: genai.FinishReasonStop}},
+		UsageMetadata: &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 900, CachedContentTokenCount: 512, CandidatesTokenCount: 40, ThoughtsTokenCount: 10},
+	})
+	if err != nil || g.Usage.InputTokens != 900 || g.Usage.CacheReadTokens != 512 || g.Usage.OutputTokens != 50 {
+		t.Errorf("google usage = %+v, %v", g.Usage, err)
+	}
+	var am anthropic.Message
+	if err := json.Unmarshal([]byte(`{"content":[{"type":"text","text":"{}"}],"stop_reason":"end_turn",`+
+		`"usage":{"input_tokens":100,"cache_read_input_tokens":2000,"cache_creation_input_tokens":50,"output_tokens":7}}`), &am); err != nil {
+		t.Fatal(err)
+	}
+	a, err := anthropicResponse(&am)
+	if err != nil || a.Usage.InputTokens != 2150 || a.Usage.CacheReadTokens != 2000 || a.Usage.OutputTokens != 7 {
+		t.Errorf("anthropic usage = %+v, %v", a.Usage, err)
+	}
+}

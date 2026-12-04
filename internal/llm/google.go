@@ -88,6 +88,7 @@ func googleResponse(resp *genai.GenerateContentResponse) (Response, error) {
 	var usage Usage
 	if md := resp.UsageMetadata; md != nil {
 		usage.InputTokens = int64(md.PromptTokenCount)
+		usage.CacheReadTokens = int64(md.CachedContentTokenCount)
 		usage.OutputTokens = int64(md.CandidatesTokenCount) + int64(md.ThoughtsTokenCount)
 	}
 	return Response{Text: text, Truncated: truncated, Usage: usage}, nil

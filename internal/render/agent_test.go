@@ -264,3 +264,20 @@ func TestDeltaAndBaselineRendering(t *testing.T) {
 		t.Error("a report without a delta should not mention one")
 	}
 }
+
+func TestUsageLine(t *testing.T) {
+	cost := 0.01234
+	for _, tc := range []struct {
+		u    *schema.Usage
+		want string
+	}{
+		{nil, "usage: no model call made"},
+		{&schema.Usage{Calls: 1, InputTokens: 5127, OutputTokens: 370}, "usage: 1 call, 5,127 input tokens, 370 output tokens"},
+		{&schema.Usage{Calls: 2, Retries: 1, InputTokens: 1234567, CacheReadTokens: 8192, OutputTokens: 3456, CostUSD: &cost},
+			"usage: 2 calls (1 retried), 1,234,567 input tokens (8,192 from cache), 3,456 output tokens, $0.0123 reported cost"},
+	} {
+		if got := UsageLine(tc.u); got != tc.want {
+			t.Errorf("UsageLine = %q\nwant         %q", got, tc.want)
+		}
+	}
+}
